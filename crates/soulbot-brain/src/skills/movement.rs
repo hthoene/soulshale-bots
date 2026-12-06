@@ -301,6 +301,10 @@ impl Skill for GoTo {
         Status::Running
     }
 
+    fn busy(&self) -> bool {
+        self.digger.as_ref().is_some_and(Digger::started)
+    }
+
     fn cancel(&mut self, ctx: &mut Ctx<'_>) {
         if let Some(d) = self.digger.take()
             && d.started()
@@ -431,6 +435,10 @@ impl Skill for Explore {
             self.walk = None;
         }
         Status::Running
+    }
+
+    fn busy(&self) -> bool {
+        self.walk.as_ref().is_some_and(GoTo::busy)
     }
 
     fn cancel(&mut self, ctx: &mut Ctx<'_>) {

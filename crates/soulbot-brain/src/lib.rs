@@ -147,14 +147,14 @@ impl Output {
     }
 }
 
-/// Ticks a humanlike bot rests after a finished step: mostly a short moment, sometimes a
-/// longer look around (still moments of players in the session recordings: median 13
-/// ticks, 90th percentile about 130).
+/// Ticks a humanlike bot rests after a finished step: mostly a brief moment, rarely a short
+/// look around. Kept well below the still moments of players (median 13 ticks, 90th
+/// percentile about 130): a bot that pauses that often makes visibly less progress.
 fn rest_ticks(rng: &mut Rng) -> u64 {
-    if rng.chance(0.15) {
-        30 + rng.below(90)
+    if rng.chance(0.05) {
+        20 + rng.below(40)
     } else {
-        4 + rng.below(16)
+        2 + rng.below(8)
     }
 }
 
@@ -203,6 +203,11 @@ pub trait Skill: Debug + Send {
     fn tick(&mut self, ctx: &mut Ctx<'_>) -> Status;
     /// Called when the skill is interrupted: release what it holds (digging, menus, items).
     fn cancel(&mut self, _ctx: &mut Ctx<'_>) {}
+    /// In the middle of work an interruption would waste (a started dig): needs and
+    /// one-off reflexes wait until it is done.
+    fn busy(&self) -> bool {
+        false
+    }
 }
 
 /// What a goal wants next.
@@ -377,7 +382,7 @@ impl Brain {
 
     /// Hunger: a hungry bot without food gets some before it goes on with its goal.
     fn check_needs(&mut self, ctx: &mut Ctx<'_>) {
-        if ctx.tick < self.hunger_check {
+        if ctx.tick < self.hunger_check || self.busy() {
             return;
         }
         self.hunger_check = ctx.tick + 100;
@@ -409,6 +414,12 @@ impl Brain {
         self.goal = main;
         self.failures = 0;
         true
+    }
+
+    /// The goal's skill or the direct action is in the middle of work (see [`Skill::busy`]).
+    fn busy(&self) -> bool {
+        self.skill.as_ref().is_some_and(|s| s.busy())
+            || self.direct.as_ref().is_some_and(|d| d.skill.busy())
     }
 
     /// The running skill (reflex first, then a direct action).
@@ -639,6 +650,11 @@ impl Brain {
         let want = self
             .reflexes
             .wanted(ctx, self.reflex.as_ref().map(|(k, _)| *k));
+        // A started dig is finished first: collecting, torches, a bed or a meal can wait
+        // that long (only danger interrupts it).
+        let want = want.filter(|w| {
+            self.reflex.is_some() || !w.can_wait(ctx.world.player.health) || !self.busy()
+        });
         match (&mut self.reflex, want) {
             (Some((kind, _)), Some(w)) if *kind == w.kind() => {}
             (current, Some(w)) => {

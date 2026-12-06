@@ -222,6 +222,16 @@ impl Want {
         }
     }
 
+    /// Whether this reflex can wait until a started dig is done: everything but danger
+    /// (a meal only while health is not low).
+    pub fn can_wait(&self, health: f32) -> bool {
+        match self {
+            Want::Eat => health >= 8.0,
+            Want::Sleep | Want::Torch(_) | Want::Collect => true,
+            _ => false,
+        }
+    }
+
     pub fn into_skill(self) -> Box<dyn Skill> {
         match self {
             Want::Respawn => Box::new(Respawn::default()),
