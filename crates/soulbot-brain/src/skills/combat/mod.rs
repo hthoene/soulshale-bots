@@ -5,6 +5,8 @@
 //! (creepers: hit and back off, run while they hiss; endermen: never in the face; witches:
 //! rush; drowned: not into the water).
 
+pub mod assess;
+mod disengage;
 mod gear;
 mod retreat;
 pub mod tactics;
@@ -14,6 +16,7 @@ use soulbot_net::out::Hand;
 use soulbot_path::Goal as PathGoal;
 use soulbot_world::{BlockView, Entity, World};
 
+pub use disengage::{Disengage, Shelter};
 pub use retreat::Retreat;
 use tactics::{REACH, Spacing, Style};
 
@@ -102,6 +105,8 @@ struct Seen {
     /// The target draws a bow or charges a crossbow, for this many ticks.
     aiming: Option<u64>,
     swelling: bool,
+    /// The bot can walk up to it (it does not fly out of reach).
+    reachable: bool,
 }
 
 /// Fights one entity (a defensive fight also turns to other threats that come closer).
@@ -133,6 +138,8 @@ pub struct Fight {
     /// Humanlike: the tick the click follows a ready attack (reaction time).
     react_at: Option<u64>,
     aim_wait: u32,
+    /// Holds its spot (a dead end): hits what comes into reach, never steps out.
+    hold: bool,
 }
 
 impl Fight {
@@ -164,7 +171,14 @@ impl Fight {
             leave_until: 0,
             react_at: None,
             aim_wait: 0,
+            hold: false,
         }
+    }
+
+    /// Stays where it stands and hits whatever comes into reach.
+    pub fn hold(mut self) -> Self {
+        self.hold = true;
+        self
     }
 
     /// Fights back against `target` and the threats around it (the fight reflex).
@@ -222,6 +236,7 @@ impl Fight {
                 .is_some_and(|s| !s.fluid_state().is_empty()),
             aiming: t.using_item.then(|| ctx.tick.saturating_sub(t.using_since)),
             swelling: style == Style::Creeper && t.swell > 0,
+            reachable: assess::reachable(ctx.world, ctx.body.pos, t),
         }
     }
 
@@ -332,10 +347,12 @@ impl Skill for Fight {
             }
             self.gear_until = ctx.tick + 20;
         }
-        if let Some(s) = self.crowd(ctx, &seen) {
+        if !self.hold
+            && let Some(s) = self.crowd(ctx, &seen)
+        {
             return s;
         }
-        if self.bow(ctx, &target, &seen) {
+        if self.bow(ctx, &target, &seen) || self.snowball(ctx, &target, &seen) {
             return Status::Running;
         }
         self.melee(ctx, &target, &seen)
@@ -429,6 +446,8 @@ impl Fight {
         let bow = soulbot_data::item("bow");
         let arrows = soulbot_data::item("arrow").map_or(0, |a| ctx.world.inventory.count(a));
         let min = match seen.style {
+            // Out of reach on foot: the bow is the only way.
+            _ if !seen.reachable => 3.0,
             Style::Ranged => 12.0,
             Style::Creeper => 5.0,
             Style::Enderman | Style::Rush => f64::MAX,
@@ -442,6 +461,7 @@ impl Fight {
             && arrows > 0
             && seen.clear
             && self.perch.is_none()
+            && !self.hold
             && seen.dist < 40.0;
         let far_enough = seen.dist >= if drawing.is_some() { 3.5 } else { min };
         if !usable || !far_enough {
@@ -480,6 +500,41 @@ impl Fight {
         true
     }
 
+    /// Snowballs at a blaze (they hurt only blazes) when there is no bow: a throw every
+    /// few ticks, aimed ahead and above like the bow. True while throwing.
+    fn snowball(&mut self, ctx: &mut Ctx<'_>, target: &Entity, seen: &Seen) -> bool {
+        let Some(ball) = soulbot_data::item("snowball") else {
+            return false;
+        };
+        if target.name() != "blaze"
+            || ctx.world.inventory.count(ball) == 0
+            || !seen.clear
+            || self.hold
+            || seen.dist > 20.0
+            || (seen.reachable && seen.reach <= REACH + 1.0)
+            || self.using != Using::Nothing
+        {
+            return false;
+        }
+        if util::hold(ctx, |i| i == ball) != Held::Ready {
+            return true;
+        }
+        let aim = tactics::throw_aim(
+            ctx.body.eye(),
+            target.center(),
+            self.velocity,
+            tactics::SNOWBALL,
+        );
+        ctx.out.look_at(ctx.body, aim);
+        if ctx.tick >= self.last_attack + 5 && util::aim_first(ctx, 5.0, &mut self.aim_wait) {
+            ctx.out.act(Action::UseItem(Hand::Main));
+            self.last_attack = ctx.tick;
+        }
+        self.zigzag(ctx);
+        ctx.out.controls.strafe = self.strafe;
+        true
+    }
+
     fn aim(&self, ctx: &Ctx<'_>, target: &Entity) -> [f64; 3] {
         tactics::bow_aim(ctx.body.eye(), target.center(), self.velocity)
     }
@@ -506,7 +561,7 @@ impl Fight {
         let held = ctx.world.inventory.main_hand().item;
         let ready_at = self.last_attack.max(self.switched) + util::attack_interval(held);
         let ready_in = ready_at.saturating_sub(ctx.tick);
-        let perched = self.perch.is_some();
+        let perched = self.perch.is_some() || self.hold;
         // Who to hit: the target, or from a pillar whatever is in reach.
         let (victim, reach) = if perched {
             self.nearest_in_reach(ctx)

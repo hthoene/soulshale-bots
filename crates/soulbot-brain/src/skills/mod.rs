@@ -12,7 +12,7 @@ mod room;
 mod survival;
 mod unstuck;
 
-pub use combat::{Fight, Retreat, is_threat, tactics};
+pub use combat::{Disengage, Fight, Retreat, Shelter, assess, is_threat, tactics};
 pub use craft::{ChestTransfer, Craft, Smelt};
 pub use dig::{CollectDrops, Dig, Digger, MineBlock, TOSSED_TICKS, worth as worth_collecting};
 pub use follow::Follow;

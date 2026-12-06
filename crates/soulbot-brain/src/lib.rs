@@ -416,6 +416,11 @@ impl Brain {
             .map_or_else(|| "idle".to_owned(), |s| s.name())
     }
 
+    /// The reflex that runs now.
+    pub fn reflex_name(&self) -> Option<&'static str> {
+        self.reflex.as_ref().map(|(k, _)| k.name())
+    }
+
     /// The running direct action.
     pub fn direct_action(&self) -> Option<String> {
         self.direct.as_ref().map(|d| d.skill.name())
@@ -596,6 +601,7 @@ impl Brain {
 
     /// Runs the most urgent reflex; true when one ran this tick.
     fn run_reflexes(&mut self, ctx: &mut Ctx<'_>) -> bool {
+        self.reflexes.observe(ctx.tick, ctx.world.player.health);
         let want = self
             .reflexes
             .wanted(ctx, self.reflex.as_ref().map(|(k, _)| *k));

@@ -3,8 +3,12 @@
 use soulbot_path::Goal as PathGoal;
 use soulbot_world::{BlockView, Entity};
 
+use std::collections::VecDeque;
+
+use crate::skills::assess::assess;
 use crate::skills::{
-    CollectDrops, Eat, Fight, GoTo, PlaceNearby, Respawn, Retreat, Sleep, is_threat, tactics,
+    CollectDrops, Disengage, Eat, Fight, GoTo, PlaceNearby, Respawn, Retreat, Shelter, Sleep,
+    is_threat, tactics,
 };
 use crate::{Ctx, Skill, Status};
 
@@ -15,7 +19,9 @@ pub enum Kind {
     EscapeLava,
     Surface,
     AvoidCreeper,
+    Shelter,
     Flee,
+    Retreat,
     Fight,
     Eat,
     Sleep,
@@ -23,7 +29,7 @@ pub enum Kind {
     Collect,
 }
 
-const KINDS: usize = 10;
+const KINDS: usize = 12;
 
 impl Kind {
     /// All reflexes in priority order.
@@ -32,7 +38,9 @@ impl Kind {
         Kind::EscapeLava,
         Kind::Surface,
         Kind::AvoidCreeper,
+        Kind::Shelter,
         Kind::Flee,
+        Kind::Retreat,
         Kind::Fight,
         Kind::Eat,
         Kind::Sleep,
@@ -47,7 +55,9 @@ impl Kind {
             Kind::EscapeLava => "lava",
             Kind::Surface => "air",
             Kind::AvoidCreeper => "creeper",
+            Kind::Shelter => "shelter",
             Kind::Flee => "flee",
+            Kind::Retreat => "retreat",
             Kind::Fight => "fight",
             Kind::Eat => "eat",
             Kind::Sleep => "sleep",
@@ -184,7 +194,9 @@ pub enum Want {
     EscapeLava,
     Surface,
     AvoidCreeper(i32),
+    Shelter,
     Flee(i32),
+    Retreat(i32),
     Fight(i32),
     Eat,
     Sleep,
@@ -199,7 +211,9 @@ impl Want {
             Want::EscapeLava => Kind::EscapeLava,
             Want::Surface => Kind::Surface,
             Want::AvoidCreeper(_) => Kind::AvoidCreeper,
+            Want::Shelter => Kind::Shelter,
             Want::Flee(_) => Kind::Flee,
+            Want::Retreat(_) => Kind::Retreat,
             Want::Fight(_) => Kind::Fight,
             Want::Eat => Kind::Eat,
             Want::Sleep => Kind::Sleep,
@@ -214,7 +228,9 @@ impl Want {
             Want::EscapeLava => Box::new(Escape::default()),
             Want::Surface => Box::new(Surface),
             Want::AvoidCreeper(id) => Box::new(Retreat::new(id, 8.0)),
+            Want::Shelter => Box::new(Shelter::new()),
             Want::Flee(id) => Box::new(Retreat::new(id, 16.0)),
+            Want::Retreat(id) => Box::new(Disengage::new(id)),
             Want::Fight(id) => Box::new(Fight::defend(id)),
             Want::Eat => Box::new(Eat::default()),
             Want::Sleep => Box::new(Sleep::default()),
@@ -229,6 +245,8 @@ impl Want {
 pub struct Reflexes {
     pub switches: Switches,
     cooldown_until: [u64; KINDS],
+    /// Health every ten ticks over the last five seconds.
+    health_log: VecDeque<(u64, f32)>,
 }
 
 fn index(k: Kind) -> usize {
@@ -236,6 +254,26 @@ fn index(k: Kind) -> usize {
 }
 
 impl Reflexes {
+    /// Notes the bot's health (for how fast it drops).
+    pub fn observe(&mut self, tick: u64, health: f32) {
+        if !tick.is_multiple_of(10) {
+            return;
+        }
+        self.health_log.push_back((tick, health));
+        while self
+            .health_log
+            .front()
+            .is_some_and(|&(t, _)| t + 100 < tick)
+        {
+            self.health_log.pop_front();
+        }
+    }
+
+    /// Health lost over the last five seconds (healing in between not counted).
+    fn health_lost(&self, now: f32) -> f32 {
+        self.health_log.iter().map(|&(_, h)| h).fold(now, f32::max) - now
+    }
+
     /// Pauses a reflex (after it failed, or after a one-off run).
     pub fn cool_down(&mut self, kind: Kind, until: u64) {
         if let Some(c) = self.cooldown_until.get_mut(index(kind)) {
@@ -335,12 +373,41 @@ impl Reflexes {
             busy || d2 <= 36.0
                 || (tactics::style(e.name()) == tactics::Style::Ranged && d2 <= 256.0)
         };
+        // A shelter or a retreat ends itself (when the danger is gone, or the fight can be
+        // won again).
+        if current == Some(Kind::Shelter) {
+            return Some(Want::Shelter);
+        }
+        if current == Some(Kind::Retreat) {
+            return Some(Want::Retreat(0));
+        }
         let (id, outrun) = w
             .nearby_entities(16.0, |e| {
                 (is_threat(e, w, t) || (e.name() == "creeper" && fight_creeper(e))) && engage(e)
             })
             .first()
             .map(|e| (e.id, tactics::can_outrun(e.name())))?;
+        if ok(Kind::Retreat) || ok(Kind::Shelter) {
+            let odds = assess(ctx);
+            // Hysteresis: a running fight goes on a little longer than one starts.
+            let limit = if fighting { 1.3 } else { 1.0 };
+            let losing = self.health_lost(health) >= 6.0 && odds.ratio >= 0.5;
+            if odds.ratio >= limit || losing {
+                if ok(Kind::Retreat) {
+                    return Some(Want::Retreat(id));
+                }
+                // Retreating failed (or is off): dig in, as the last resort, while no melee
+                // mob is close enough to hit the bot as it digs.
+                let room = w
+                    .nearby_entities(4.0, |e| {
+                        is_threat(e, w, t) && tactics::style(e.name()) != tactics::Style::Ranged
+                    })
+                    .is_empty();
+                if ok(Kind::Shelter) && room && Shelter::possible(ctx) {
+                    return Some(Want::Shelter);
+                }
+            }
+        }
         if (health <= 8.0 || (fleeing && health < 14.0)) && outrun && ok(Kind::Flee) {
             return Some(Want::Flee(id));
         }
@@ -383,12 +450,14 @@ fn torch_item() -> Option<u16> {
     soulbot_data::item("torch")
 }
 
-/// Underground (a roof within 16 blocks) with no torch within 7 blocks, and torches at hand.
+/// Underground (a roof within 16 blocks), or at night with torches to spare, with no light
+/// within 7 blocks.
 fn needs_torch(ctx: &Ctx<'_>) -> bool {
     let Some(torch) = torch_item() else {
         return false;
     };
-    if ctx.world.inventory.count(torch) == 0 || ctx.world.menu.is_some() {
+    let torches = ctx.world.inventory.count(torch);
+    if torches == 0 || ctx.world.menu.is_some() {
         return false;
     }
     let feet = ctx.world.feet();
@@ -397,7 +466,10 @@ fn needs_torch(ctx: &Ctx<'_>) -> bool {
             .state(feet.offset(0, dy, 0))
             .is_some_and(|s| !s.is_air() && s.fluid_state().is_empty())
     });
-    if !roofed || feet.y > 50 {
+    // Underground, or out in the night with torches to spare: light the work area so
+    // nothing spawns next to the bot.
+    let night = ctx.world.is_night() && torches >= 8 && ctx.body.on_ground;
+    if !night && (!roofed || feet.y > 50) {
         return false;
     }
     let lights = ["torch", "wall_torch", "lantern", "glowstone"]

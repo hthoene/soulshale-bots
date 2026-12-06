@@ -12,6 +12,8 @@ use soulbot_control::Backend;
 
 use crate::fleet::Fleet;
 
+mod night;
+
 /// Height of the arena floor.
 const FLOOR_Y: i32 = 200;
 /// Half the inner width of the arena.
@@ -33,6 +35,10 @@ pub struct ArenaSpec {
     pub timeout: u64,
     /// Keep each fight's per-tick record here (`<gear>-<mob>-<seed>.jsonl`).
     pub record: Option<std::path::PathBuf>,
+    /// The night test instead of the mob fights.
+    pub night: bool,
+    /// Reflex switch spec for the bot (default: all on).
+    pub reflexes: Option<String>,
 }
 
 /// The gear tiers: items given to the inventory (the bot equips armour and the shield itself).
@@ -71,6 +77,8 @@ pub const MOBS: &[(&str, &[Summon])] = &[
     ("witch", &[("witch", 0, 8, "")]),
     ("pillager", &[("pillager", 0, 8, CROSSBOW)]),
     ("slime", &[("slime", 0, 8, "Size:1")]),
+    // Over the void beyond the platform's edge, out of reach on foot.
+    ("blaze", &[("blaze", 0, 9, "")]),
     (
         "group",
         &[
@@ -148,6 +156,9 @@ pub async fn run(fleet: &Arc<Fleet>, spec: &ArenaSpec) -> Result<Value, String> 
             }
         }
     });
+    if spec.night {
+        return night::run(fleet, spec).await;
+    }
     let mut center = None;
     let mut runs = Vec::new();
     for gear in &spec.gear {
@@ -189,6 +200,9 @@ async fn one(
         json!({"type": "kill", "entity": mob, "count": 1})
     };
     let mut params = json!({"name": bot, "seed": seed, "goal": {"type": "idle"}});
+    if let Some(r) = &spec.reflexes {
+        params["reflexes"] = json!(r);
+    }
     if let Some(dir) = &spec.record {
         let file = dir.join(format!("{gear}-{mob}-{seed}.jsonl"));
         params["record"] = json!(file.to_string_lossy());
@@ -317,6 +331,32 @@ async fn setup(
         "effect give @s instant_health 1 10 true".to_owned(),
         "effect give @s saturation 1 20 true".to_owned(),
     ];
+    if mob == "blaze" {
+        // The far part of the floor is void (the blaze hovers there), and a short wall
+        // stands near the bot (cover).
+        cmds.insert(
+            8,
+            format!(
+                "fill {} {y} {} {} {y} {} air",
+                cx - h,
+                cz + 4,
+                cx + h,
+                cz + h
+            ),
+        );
+        cmds.insert(
+            9,
+            format!(
+                "fill {} {} {} {} {} {} stone",
+                cx - 2,
+                y + 1,
+                cz - 3,
+                cx + 2,
+                y + 2,
+                cz - 3
+            ),
+        );
+    }
     let items = GEAR
         .iter()
         .find(|(n, _)| *n == gear)

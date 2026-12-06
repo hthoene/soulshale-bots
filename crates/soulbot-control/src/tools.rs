@@ -49,7 +49,7 @@ fn with(mut props: Value, extra: Value) -> Value {
     props
 }
 
-const REFLEXES: &str = "Reflexes: true/false (all), names that are on ([\"respawn\",\"eat\"] or \"respawn,eat\"), changes (\"-fight,-flee\", {\"fight\": false}). Names: respawn, lava, air, creeper, flee, fight, eat, sleep, torch, pickup.";
+const REFLEXES: &str = "Reflexes: true/false (all), names that are on ([\"respawn\",\"eat\"] or \"respawn,eat\"), changes (\"-fight,-flee\", {\"fight\": false}). Names: respawn, lava, air, creeper, shelter, flee, retreat, fight, eat, sleep, torch, pickup.";
 
 /// All methods of the backend.
 pub fn tools() -> Vec<Tool> {
