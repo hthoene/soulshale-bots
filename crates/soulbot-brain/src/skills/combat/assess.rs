@@ -15,8 +15,6 @@ use crate::util;
 const RESERVE: f64 = 4.0;
 /// Seconds a mob attacks per hit in melee (Vanilla's melee goal: every 20 ticks).
 const MELEE_INTERVAL: f64 = 1.0;
-/// How fast mobs close in (blocks per second, a zombie walks about 4.6).
-const APPROACH: f64 = 4.0;
 
 /// How a fight looks.
 #[derive(Debug, Clone, Default)]
@@ -57,6 +55,19 @@ fn mob_dps(e: &Entity) -> f64 {
         "evoker" => 2.0,
         _ => attribute(e, "minecraft:attack_damage").unwrap_or(2.0) / MELEE_INTERVAL,
     }
+}
+
+/// How fast a mob closes in on foot, in blocks per second. A mob's move control uses its
+/// `movement_speed` both as input and as speed (a player walks 4.3 blocks per second with
+/// input 0.98 at speed 0.1), so a zombie (0.23) walks about 2.3 and a spider (0.3) 4.
+pub fn approach_speed(e: &Entity) -> f64 {
+    let s = attribute(e, "minecraft:movement_speed").unwrap_or(0.25);
+    (44.0 * s * s).max(1.0)
+}
+
+/// How far a mob keeps following its target (`follow_range`, 16 for most).
+pub fn follow_range(e: &Entity) -> f64 {
+    attribute(e, "minecraft:follow_range").unwrap_or(16.0)
 }
 
 fn attribute(e: &Entity, name: &str) -> Option<f64> {
@@ -141,16 +152,22 @@ struct Foe {
 
 /// Judges the fight around the bot.
 pub fn assess(ctx: &Ctx<'_>) -> Odds {
-    estimate(ctx, false)
+    estimate(ctx, false, false)
+}
+
+/// Judges the fight as if the melee mobs were at the bot already (for going back into a
+/// fight it got away from: the distance won by running does not make it winnable).
+pub fn at_hand(ctx: &Ctx<'_>) -> Odds {
+    estimate(ctx, false, true)
 }
 
 /// Judges the fight as if the melee mobs came one at a time and no shooter saw the bot (a
 /// dead end out of sight): only the damage of the one in front while the bot kills it.
 pub fn one_at_a_time(ctx: &Ctx<'_>) -> Odds {
-    estimate(ctx, true)
+    estimate(ctx, true, false)
 }
 
-fn estimate(ctx: &Ctx<'_>, single_file: bool) -> Odds {
+fn estimate(ctx: &Ctx<'_>, single_file: bool, here: bool) -> Odds {
     let w = ctx.world;
     let me = ctx.body.pos;
     let mobs = w.nearby_entities(16.0, |e| {
@@ -221,8 +238,8 @@ fn estimate(ctx: &Ctx<'_>, single_file: bool) -> Odds {
             dps,
             kill,
             melee,
-            arrives: if melee {
-                (dist - 2.0).max(0.0) / APPROACH
+            arrives: if melee && !here {
+                (dist - 2.0).max(0.0) / approach_speed(e)
             } else {
                 0.0
             },

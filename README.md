@@ -63,9 +63,9 @@ spawn (`--reflexes`, `reflexes` of `spawn_bot`) and while the bot runs (`set_ref
 | `lava` | Gets out of lava. |
 | `air` | Swims up for air. |
 | `creeper` | Runs from hissing creepers (and from any creeper when it will not fight it). |
-| `shelter` | Last resort when a fight is lost and retreating failed: digs three blocks down, closes the hole above with its cheapest block and climbs out when the danger is gone or day comes. Never just because it is night. |
+| `shelter` | Last resort when a fight is clearly lost and there is nowhere to get away to: only when the hole is closed before the nearest melee mob gets there, digs three blocks down, closes the hole above with its cheapest block, eats while it waits and climbs out when the danger is gone (still weak: nothing within 32 blocks) or day comes. Never just because it is night. |
 | `flee` | Runs from mobs it can outrun when low on health, until healed; fights back when cornered. |
-| `retreat` | Gets out of a fight it judges it cannot win: takes cover from shooters, holds a dead end where one mob reaches at a time, or runs; back to fighting or work once the fight can be won (healed, fewer mobs) or the mobs are gone. |
+| `retreat` | Gets out of a fight it judges it cannot win, only where there is somewhere to go: cover when only shooters are around, a narrow dead end where one mob reaches at a time, or open ground far enough to get out of the mobs' follow range; back to fighting or work once the fight can be won with the mobs right at it (healed, fewer mobs) or the mobs are gone. |
 | `fight` | Fights hostile mobs, angry neutral ones and whatever hurt it (see [Combat](#combat)). |
 | `eat` | Eats when hungry. |
 | `sleep` | Sleeps at night when a bed is near. |
@@ -250,10 +250,12 @@ click at Vanilla's reach (3 blocks), no packets a Vanilla client would not send.
   until all threats within 16 blocks are dead (their count, health and attack from Vanilla's
   entity attributes; shooters, creepers in a crowd; its own weapon, sweeps, armour, shield,
   bow, a pillar against walking mobs, regeneration from a full food bar) against its health
-  less two hearts. It fights what it can beat (one to three zombies with a sword) and keeps
-  working between fights; when the estimate tips over, or it lost three hearts in five
-  seconds, it disengages early (reflex `retreat`), and only when that fails it digs in
-  (`shelter`). Shooters it can neither reach nor shoot (a blaze over the void without a bow)
+  less two hearts; melee mobs close in at their Vanilla walking speed. It fights what it can
+  beat (one to three zombies with a sword) and keeps working between fights; when the
+  estimate tips over, or it lost three hearts in five seconds, it disengages early (reflex
+  `retreat`) where there is somewhere to go. In a closed place it fights on (turning its
+  back only gives the mobs free hits); only a clearly lost fight (half again more damage
+  than it can take) makes it dig in (`shelter`), before the mobs get to it. Shooters it can neither reach nor shoot (a blaze over the void without a bow)
   count as unwinnable: it hides from them and fights once they come close. With a bow it
   shoots anything out of reach on foot; without one, snowballs at blazes.
 
@@ -288,15 +290,13 @@ fleeing and running from creepers) and sheltered, how often it retreated and she
 hay it mined and the damage it took.
 
 Night test before (`--reflexes -retreat,-shelter`) and after the fight judgement (Soulshale,
-profile `vanilla`, seeds 1–2, two runs per tier):
+profile `vanilla`, seeds 1–5, five runs per tier, medians; the blaze fight on a fresh world):
 
-| Gear | Deaths | Waves survived | Worked | Hay mined | Damage taken |
-|---|---|---|---|---|---|
-| none | 2/2 → 2/2 | 3.0 → 3.0 | 60 % → 60 % | 43 → 41 | 32.5 → 32.7 |
-| stone | 2/2 → 2/2 | 4.0 → 2.0 | 60 % → 40 % | 54 → 23 | 44.1 → 31.3 |
-| iron | 1/2 → 0/2 | 5.0 → 6.0 | 60 % → 70 % | 66 → 78 | 36.4 → 9.3 |
-
-The `blaze` fight without gear: survived 0/2 → 1/2.
+| Gear | Deaths | Waves survived | Ticks alive | Worked | Sheltered | Hay mined | Blaze won |
+|---|---|---|---|---|---|---|---|
+| none | 5/5 → 3/5 | 3 → 5 | 3375 → 4980 | 59 % → 49 % | 0 % → 11 % | 42 → 45 | 0/5 → 5/5 |
+| stone | 4/5 → 3/5 | 4 → 5 | 4450 → 5295 | 59 % → 56 % | 0 % → 23 % | 60 → 60 | 0/5 → 5/5 |
+| iron | 0/5 → 2/5 | 6 → 6 | 5400 → 5400 | 72 % → 73 % | 0 % → 0 % | 77 → 86 | 5/5 → 5/5 |
 
 Each run line also has `hits` (the same as the `hits` of `status`): the attacks the bot sent,
 what Vanilla's `Player.attack` makes of each from what the bot sent before (crit, full strength,

@@ -350,6 +350,7 @@ async fn watch(fleet: &Arc<Fleet>, bot: &str, seed: u64, c: (i32, i32)) -> Resul
     let mut n = Night::default();
     let mut last: Option<f64> = None;
     let mut prev = String::new();
+    let mut before = Value::Null;
     for wave in 0..WAVES.len() {
         if wave > 0 {
             // Each wave is its own encounter: what is left of the last one is gone.
@@ -370,14 +371,23 @@ async fn watch(fleet: &Arc<Fleet>, bot: &str, seed: u64, c: (i32, i32)) -> Resul
             }
             last = Some(health);
             if s.get("dead").and_then(Value::as_bool) == Some(true) || health <= 0.0 {
-                // What it had mined before (its inventory dropped).
+                // What it had mined before (its inventory dropped). Where and doing what it
+                // was just before goes to the log, for looking into the death.
                 n.died = Some(n.ticks);
+                let field = |k: &str| before.get(k).cloned().unwrap_or(Value::Null);
+                eprintln!(
+                    "{}",
+                    json!({"kind": "night_death", "wave": wave, "seed": seed, "pos": field("pos"),
+                        "health": field("health"), "food": field("food"), "reflex": field("reflex"),
+                        "activity": field("activity")})
+                );
                 return Ok(n);
             }
             if n.ticks.is_multiple_of(100) {
                 n.mined = mined(fleet, bot).await.max(n.mined);
             }
             let kind = activity(&s);
+            before = s.clone();
             match kind {
                 "fight" => n.fighting += STEP,
                 "retreat" => n.retreating += STEP,
