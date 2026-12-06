@@ -3,6 +3,8 @@
 
 use soulbot_brain::{Action, Output};
 use soulbot_net::out::{self, Command, DigAction, Keys, MoveFlags};
+use soulbot_net::{BlockPos, Face};
+use soulbot_world::sight::{self, Hit};
 
 use super::Bot;
 
@@ -21,7 +23,64 @@ impl Bot {
         [self.body.yaw, self.body.pitch]
     }
 
+    /// What the crosshair hits now (`GameRenderer.pick`, blocks only).
+    fn crosshair(&self) -> Option<Hit> {
+        sight::crosshair(
+            &self.world,
+            self.body.eye(),
+            self.body.yaw,
+            self.body.pitch,
+            sight::BLOCK_REACH,
+        )
+    }
+
+    /// Why a client could not do the action where it looks now, if it could not: blocks
+    /// are broken and used only where the view ray hits them first, entities only when no
+    /// block is in front of them. A last check: skills aim before they act.
+    fn out_of_view(&self, a: &Action, hit: Option<&Hit>) -> Option<String> {
+        let block = |pos: BlockPos, face: Option<Face>| match hit {
+            Some(h) if h.pos == pos && face.is_none_or(|f| f == h.face) => None,
+            Some(h) => Some(format!("the view ray hits {} ({:?}) first", h.pos, h.face)),
+            None => Some(format!("{pos} is not under the crosshair")),
+        };
+        match a {
+            Action::Dig {
+                action: DigAction::Start,
+                pos,
+                ..
+            } => block(*pos, None),
+            Action::UseOn { pos, face, .. } => block(*pos, Some(*face)),
+            Action::Attack(id) | Action::Interact { entity: id, .. } => {
+                let e = self.world.entities.get(id)?;
+                let (min, max) = soulbot_brain::util::entity_box(e);
+                let picked = sight::picks_box(
+                    &self.world,
+                    self.body.eye(),
+                    self.body.yaw,
+                    self.body.pitch,
+                    min,
+                    max,
+                    sight::ENTITY_REACH,
+                );
+                (!picked).then(|| format!("{} {id} is not under the crosshair", e.name()))
+            }
+            _ => None,
+        }
+    }
+
     pub(super) fn action(&mut self, a: &Action) -> Result<(), String> {
+        let aimed = matches!(
+            a,
+            Action::Dig {
+                action: DigAction::Start,
+                ..
+            } | Action::UseOn { .. }
+        );
+        let hit = if aimed { self.crosshair() } else { None };
+        if let Some(why) = self.out_of_view(a, hit.as_ref()) {
+            self.log("note", format!("not sent: {}: {why}", a.describe()));
+            return Ok(());
+        }
         let tossed = match a {
             Action::DropOne | Action::DropStack => Some(self.world.inventory.main_hand().item),
             Action::Click {
@@ -42,6 +101,8 @@ impl Bot {
         }
         let body = match a {
             Action::Dig { action, pos, face } => {
+                // The face the crosshair hits, as the client sends it.
+                let face = hit.as_ref().map_or(face, |h| &h.face);
                 let seq = match action {
                     DigAction::Start | DigAction::Stop => self.next_sequence(),
                     _ => 0,
@@ -59,7 +120,9 @@ impl Bot {
                 cursor,
             } => {
                 let seq = self.next_sequence();
-                out::use_item_on(*hand, *pos, *face, *cursor, seq)
+                // The real hit point of the ray inside the block.
+                let cursor = hit.as_ref().map_or(*cursor, Hit::cursor);
+                out::use_item_on(*hand, *pos, *face, cursor, seq)
             }
             Action::UseItem(hand) => {
                 let seq = self.next_sequence();

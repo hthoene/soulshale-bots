@@ -173,8 +173,14 @@ impl Skill for Steps {
             let Some(e) = ctx.world.entities.get(&id) else {
                 return Status::Failed(format!("entity {id} is gone"));
             };
-            let c = e.center();
-            ctx.out.look_at(ctx.body, c);
+            // Only what the view ray reaches before any block can be hit or clicked.
+            let Some(aim) = util::entity_aim(ctx, e) else {
+                return Status::Failed(format!(
+                    "{} {id} is out of reach or behind blocks",
+                    e.name()
+                ));
+            };
+            ctx.out.look_at(ctx.body, aim);
         } else if let Some(t) = self.look {
             ctx.out.look_at(ctx.body, t);
         }
@@ -355,16 +361,13 @@ impl Skill for PlaceAt {
         if let Some(s) = hold(ctx, Some(self.item), &mut self.tries) {
             return s;
         }
-        let Some((support, face)) = util::support_for(ctx.world, self.pos) else {
+        if util::support_for(ctx.world, self.pos).is_none() {
             return Status::Failed(format!("nothing to place {} against", self.pos));
+        }
+        let Some(hit) = util::place_aim(ctx, self.pos) else {
+            return Status::Failed(format!("no face to place {} against is in view", self.pos));
         };
-        ctx.out.look_at(ctx.body, util::face_center(support, face));
-        ctx.out.act(Action::UseOn {
-            hand: Hand::Main,
-            pos: support,
-            face,
-            cursor: [0.5, 0.5, 0.5],
-        });
+        util::click_on(ctx, &hit, Hand::Main);
         self.sent = Some(0);
         Status::Running
     }
@@ -400,14 +403,9 @@ impl Skill for OpenAt {
         if !util::in_reach(ctx.body.eye(), self.pos, 4.5) {
             return Status::Failed(format!("{} out of reach", self.pos));
         }
-        let face = util::face_towards(ctx.body.eye(), self.pos);
-        ctx.out.look_at(ctx.body, util::face_center(self.pos, face));
-        ctx.out.act(Action::UseOn {
-            hand: Hand::Main,
-            pos: self.pos,
-            face,
-            cursor: [0.5, 0.5, 0.5],
-        });
+        if let Err(e) = util::use_block(ctx, self.pos, Hand::Main) {
+            return Status::Failed(e);
+        }
         self.waited = Some(0);
         Status::Running
     }

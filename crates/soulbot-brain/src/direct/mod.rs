@@ -562,21 +562,7 @@ impl Direct {
                 face,
                 hand,
                 item,
-            } => {
-                let face = face.unwrap_or_else(|| crate::util::face_towards(ctx.body.eye(), pos));
-                let mut s = Steps::new(
-                    format!("use on {pos}"),
-                    vec![Action::UseOn {
-                        hand,
-                        pos,
-                        face,
-                        cursor: [0.5, 0.5, 0.5],
-                    }],
-                );
-                s.look = Some(crate::util::face_center(pos, face));
-                s.item = item;
-                Box::new(s)
-            }
+            } => use_on_block(ctx, pos, face, hand, item)?,
             Direct::UseOnEntity { target, hand, item } => {
                 let e = target
                     .resolve(w)
@@ -666,6 +652,34 @@ fn equip(w: &World, item: u16, to: EquipSlot) -> Result<Steps, String> {
 }
 
 /// Crafts with the first recipe for `item` whose ingredients the bot has (else the first).
+/// A click on a block: only where the view ray hits it first, on a face in view.
+fn use_on_block(
+    ctx: &Ctx<'_>,
+    pos: BlockPos,
+    face: Option<Face>,
+    hand: Hand,
+    item: Option<u16>,
+) -> Result<Box<dyn Skill>, String> {
+    let reach = soulbot_world::sight::BLOCK_REACH;
+    let hit = soulbot_world::sight::aim_block(ctx.world, ctx.body.eye(), pos, face, reach)
+        .ok_or_else(|| match face {
+            Some(f) => format!("the {f:?} face of {pos} is not in view"),
+            None => format!("{pos} is out of reach or not in view"),
+        })?;
+    let mut s = Steps::new(
+        format!("use on {pos}"),
+        vec![Action::UseOn {
+            hand,
+            pos,
+            face: hit.face,
+            cursor: hit.cursor(),
+        }],
+    );
+    s.look = Some(hit.point);
+    s.item = item;
+    Ok(Box::new(s))
+}
+
 fn craft(ctx: &Ctx<'_>, item: u16, count: u32) -> Result<Box<dyn Skill>, String> {
     let inv = &ctx.world.inventory;
     let has = |r: &&soulbot_data::Recipe| {

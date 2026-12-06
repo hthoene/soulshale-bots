@@ -136,7 +136,7 @@ impl<'a, W: BlockView> Terrain<'a, W> {
     }
 
     /// Ticks to dig `p` so it becomes free, `None` if it may not or cannot be dug.
-    fn dig_cost(&self, p: BlockPos) -> Option<f64> {
+    pub(crate) fn dig_cost(&self, p: BlockPos) -> Option<f64> {
         let s = self.state(p)?;
         if self.free(p) {
             return Some(0.0);

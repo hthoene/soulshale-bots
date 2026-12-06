@@ -14,7 +14,7 @@ pub mod tactics;
 use soulbot_net::BlockPos;
 use soulbot_net::out::Hand;
 use soulbot_path::Goal as PathGoal;
-use soulbot_world::{BlockView, Entity, World};
+use soulbot_world::{BlockView, Entity, World, sight};
 
 pub use disengage::{Disengage, Shelter};
 pub use gear::equip;
@@ -102,6 +102,9 @@ struct Seen {
     dir: (f64, f64),
     /// Nothing solid between the eyes and the target.
     clear: bool,
+    /// `look` hits the target within the entity interaction range before any block (a
+    /// client's attack would reach it).
+    hittable: bool,
     in_water: bool,
     /// The target draws a bow or charges a crossbow, for this many ticks.
     aiming: Option<u64>,
@@ -223,10 +226,19 @@ impl Fight {
         } else {
             center
         };
+        // Blocks hide the target from the pick: aim at a part of it in view.
+        let hit = if style == Style::Enderman {
+            let (yaw, pitch) = soulbot_physics::look_angles(eye, look);
+            sight::picks_box(ctx.world, eye, yaw, pitch, min, max, sight::ENTITY_REACH)
+                .then_some(look)
+        } else {
+            sight::aim_box(ctx.world, eye, min, max, sight::ENTITY_REACH)
+        };
         let feet = BlockPos::containing(t.pos[0], t.pos[1] + 0.1, t.pos[2]);
         Seen {
             style,
-            look,
+            look: hit.unwrap_or(look),
+            hittable: hit.is_some(),
             reach: tactics::box_distance(eye, min, max),
             dist,
             dir,
@@ -564,19 +576,14 @@ impl Fight {
         let ready_in = ready_at.saturating_sub(ctx.tick);
         let perched = self.perch.is_some() || self.hold;
         // Who to hit: the target, or from a pillar whatever is in reach.
-        let (victim, reach) = if perched {
+        let (victim, reach, aim) = if perched {
             self.nearest_in_reach(ctx)
-                .unwrap_or((target.id, seen.reach))
+                .unwrap_or((target.id, seen.reach, seen.look))
         } else {
-            (target.id, seen.reach)
+            (target.id, seen.reach, seen.look)
         };
-        if perched && victim != target.id {
-            if let Some(v) = ctx.world.entities.get(&victim) {
-                ctx.out.look_at(ctx.body, v.center());
-            }
-        } else {
-            ctx.out.look_at(ctx.body, seen.look);
-        }
+        ctx.out.look_at(ctx.body, aim);
+        let hittable = victim != target.id || seen.hittable;
         self.shield(ctx, seen, ready_in);
         if !self.path(ctx, seen, perched) {
             return Status::Running;
@@ -590,7 +597,7 @@ impl Fight {
             && reach <= REACH
             && self.using == Using::Nothing
             && ctx.tick > self.released
-            && seen.clear
+            && hittable
         {
             // Wait for the fall of a jump for a critical hit, unless the target gets away.
             let airborne = !body.on_ground && !body.in_water;
@@ -622,19 +629,21 @@ impl Fight {
         Status::Running
     }
 
-    /// The nearest threat in reach and its distance (from a pillar).
-    fn nearest_in_reach(&self, ctx: &Ctx<'_>) -> Option<(i32, f64)> {
+    /// The nearest threat in reach and in view, its distance and where to aim (from a
+    /// pillar).
+    fn nearest_in_reach(&self, ctx: &Ctx<'_>) -> Option<(i32, f64, [f64; 3])> {
         let eye = ctx.body.eye();
         ctx.world
             .nearby_entities(6.0, |e| is_threat(e, ctx.world, ctx.tick))
             .iter()
-            .map(|e| {
-                let hw = e.width() / 2.0;
-                let min = [e.pos[0] - hw, e.pos[1], e.pos[2] - hw];
-                let max = [e.pos[0] + hw, e.pos[1] + e.height(), e.pos[2] + hw];
-                (e.id, tactics::box_distance(eye, min, max))
+            .filter_map(|e| {
+                let (min, max) = util::entity_box(e);
+                let d = tactics::box_distance(eye, min, max);
+                if d > REACH {
+                    return None;
+                }
+                Some((e.id, d, util::entity_aim(ctx, e)?))
             })
-            .filter(|(_, d)| *d <= REACH)
             .min_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)))
     }
 

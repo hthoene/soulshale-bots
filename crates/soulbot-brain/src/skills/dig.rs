@@ -6,6 +6,7 @@ use soulbot_net::out::DigAction;
 use soulbot_net::{BlockPos, Face};
 use soulbot_path::{Goal as PathGoal, passable};
 use soulbot_world::BlockView;
+use soulbot_world::sight::{self, Hit};
 
 use super::movement::GoTo;
 use crate::util::{self, Held};
@@ -26,6 +27,11 @@ pub struct Digger {
     aim_wait: u32,
     /// The item in the hand when digging started.
     started_with: u16,
+    /// Where the eyes aim: a point of the block that the view ray hits first.
+    aim: Option<[f64; 3]>,
+    /// A block that hides this one from the eyes, dug first (like a player who clears the
+    /// way to what they want instead of breaking it through a wall).
+    clearing: Option<Box<Digger>>,
 }
 
 impl Digger {
@@ -39,6 +45,8 @@ impl Digger {
             finished_at: None,
             aim_wait: 0,
             started_with: 0,
+            aim: None,
+            clearing: None,
         }
     }
 
@@ -47,7 +55,71 @@ impl Digger {
     }
 
     pub fn started(&self) -> bool {
-        self.started && self.finished_at.is_none()
+        self.clearing.as_ref().is_some_and(|c| c.started())
+            || (self.started && self.finished_at.is_none())
+    }
+
+    /// Stops the started dig (of this block or of the one cleared first).
+    pub fn abort(&self, ctx: &mut Ctx<'_>) {
+        if let Some(c) = self.clearing.as_ref()
+            && c.started()
+        {
+            c.abort(ctx);
+        } else if self.started() {
+            ctx.out.act(Action::Dig {
+                action: DigAction::Abort,
+                pos: self.pos,
+                face: self.face,
+            });
+        }
+    }
+
+    /// Where the crosshair hits the block first: the last aim while it still does, else a
+    /// newly found visible point of it.
+    fn view(&mut self, ctx: &Ctx<'_>) -> Option<Hit> {
+        let eye = ctx.body.eye();
+        if let Some(p) = self.aim {
+            let d = [p[0] - eye[0], p[1] - eye[1], p[2] - eye[2]];
+            let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+            if len > 1e-9 {
+                let k = sight::BLOCK_REACH / len;
+                let to = [eye[0] + d[0] * k, eye[1] + d[1] * k, eye[2] + d[2] * k];
+                if let Some(h) = sight::clip(ctx.world, eye, to)
+                    && h.pos == self.pos
+                {
+                    return Some(h);
+                }
+            }
+        }
+        let h = sight::aim_block(ctx.world, eye, self.pos, None, sight::BLOCK_REACH)?;
+        self.aim = Some(h.point);
+        Some(h)
+    }
+
+    /// The block is hidden: dig the block in front of it first when that is safe.
+    fn clear_view(&mut self, ctx: &mut Ctx<'_>) -> Status {
+        let eye = ctx.body.eye();
+        let hidden = || Status::Failed(format!("{} is not in view", self.pos));
+        let Some(front) = sight::clip(ctx.world, eye, util::center(self.pos)) else {
+            return hidden();
+        };
+        let o = front.pos;
+        if o == self.pos {
+            return hidden();
+        }
+        let name = ctx
+            .world
+            .state(o)
+            .map_or("?", |s| soulbot_data::block_name(s.block().0));
+        let floor = o == ctx.world.feet().down() || o == util::standing_block(ctx).down();
+        let opts = util::path_options(ctx.world, ctx.keep, true, false);
+        if floor || !soulbot_path::diggable(ctx.world, ctx.data, &opts, o) {
+            return Status::Failed(format!("{} is hidden behind {name} at {o}", self.pos));
+        }
+        ctx.out
+            .decide(format!("dig {name} at {o} first: it hides {}", self.pos));
+        self.clearing = Some(Box::new(Digger::new(o)));
+        Status::Running
     }
 
     pub fn tick(&mut self, ctx: &mut Ctx<'_>) -> Status {
@@ -68,10 +140,28 @@ impl Digger {
         if self.ticks > DIG_LIMIT {
             return Status::Failed("digging takes too long".to_owned());
         }
+        if let Some(c) = self.clearing.as_mut() {
+            match c.tick(ctx) {
+                Status::Running => return Status::Running,
+                Status::Done => self.clearing = None,
+                Status::Failed(e) => {
+                    self.clearing = None;
+                    return Status::Failed(format!("cannot clear the view to {}: {e}", self.pos));
+                }
+            }
+        }
         if !util::in_reach(ctx.body.eye(), self.pos, 4.5) {
             return Status::Failed(format!("{} out of reach", self.pos));
         }
-        ctx.out.look_at(ctx.body, util::center(self.pos));
+        // Only what the view ray hits first can be dug, as in the client.
+        let Some(hit) = self.view(ctx) else {
+            if self.started {
+                self.abort(ctx);
+                return Status::Failed(format!("{} went out of view", self.pos));
+            }
+            return self.clear_view(ctx);
+        };
+        ctx.out.look_at(ctx.body, hit.point);
         let choice = crate::wear::best_tool_slot(ctx.world, ctx.data, state);
         let tool = choice.map_or(0, |s| ctx.world.inventory.get(s).item);
         if !self.started {
@@ -85,7 +175,7 @@ impl Digger {
             if !util::aim_first(ctx, util::AIM_DEGREES, &mut self.aim_wait) {
                 return Status::Running;
             }
-            self.face = util::face_towards(ctx.body.eye(), self.pos);
+            self.face = hit.face;
             ctx.out.act(Action::Dig {
                 action: DigAction::Start,
                 pos: self.pos,
@@ -168,13 +258,7 @@ impl Skill for Dig {
     }
 
     fn cancel(&mut self, ctx: &mut Ctx<'_>) {
-        if self.digger.started() {
-            ctx.out.act(Action::Dig {
-                action: DigAction::Abort,
-                pos: self.digger.pos(),
-                face: Face::Up,
-            });
-        }
+        self.digger.abort(ctx);
     }
 }
 
@@ -214,7 +298,9 @@ impl Skill for MineBlock {
     fn tick(&mut self, ctx: &mut Ctx<'_>) -> Status {
         match &mut self.phase {
             MinePhase::Walk(w) => {
-                if util::in_reach(ctx.body.eye(), self.pos, 4.3) && ctx.body.on_ground {
+                let eye = ctx.body.eye();
+                let seen = || sight::aim_block(ctx.world, eye, self.pos, None, sight::BLOCK_REACH);
+                if util::in_reach(eye, self.pos, 4.3) && ctx.body.on_ground && seen().is_some() {
                     self.phase = MinePhase::Dig(Digger::new(self.pos));
                     return Status::Running;
                 }
@@ -250,11 +336,7 @@ impl Skill for MineBlock {
     fn cancel(&mut self, ctx: &mut Ctx<'_>) {
         match &mut self.phase {
             MinePhase::Walk(w) => w.cancel(ctx),
-            MinePhase::Dig(d) if d.started() => ctx.out.act(Action::Dig {
-                action: DigAction::Abort,
-                pos: d.pos(),
-                face: Face::Up,
-            }),
+            MinePhase::Dig(d) => d.abort(ctx),
             _ => {}
         }
     }

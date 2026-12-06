@@ -54,7 +54,9 @@ pub enum Goal {
     Block(BlockPos),
     /// Feet within `radius` blocks (Euclidean) of the position.
     Near(BlockPos, f64),
-    /// Close enough to touch the block (eyes within `reach` of its centre), not inside it.
+    /// Close enough to touch the block (eyes within `reach` of its centre), not inside it,
+    /// and in view: a face of it (of an empty block: a face to place it against) is the
+    /// first block the eyes' ray hits (see [`soulbot_world::sight`]).
     Reach(BlockPos, f64),
     /// Any position at this x/z.
     Xz(i32, i32),
@@ -68,7 +70,16 @@ pub enum Goal {
 }
 
 impl Goal {
-    pub fn reached(&self, p: BlockPos) -> bool {
+    /// Whether standing at `p` (feet) fulfils the goal.
+    pub fn reached(&self, world: &impl BlockView, p: BlockPos) -> bool {
+        match *self {
+            Goal::Reach(b, _) => self.near(p) && in_view(world, p, b),
+            _ => self.near(p),
+        }
+    }
+
+    /// [`Goal::reached`] without the view check of [`Goal::Reach`].
+    fn near(&self, p: BlockPos) -> bool {
         match *self {
             Goal::Block(b) => p == b,
             Goal::Near(b, r) => dist(p, b) <= r,
@@ -106,6 +117,26 @@ impl Goal {
         };
         h * moves::WALK
     }
+}
+
+/// Whether the eyes of a player standing at `feet` see `target` (or, when it is empty, a
+/// face to place it against) within the block interaction range.
+fn in_view(world: &impl BlockView, feet: BlockPos, target: BlockPos) -> bool {
+    use soulbot_world::sight;
+    let eye = [
+        f64::from(feet.x) + 0.5,
+        f64::from(feet.y) + 1.62,
+        f64::from(feet.z) + 0.5,
+    ];
+    let solid = world
+        .state(target)
+        .is_some_and(|s| !s.outline_shape().is_empty());
+    if solid {
+        return sight::aim_block(world, eye, target, None, sight::BLOCK_REACH).is_some();
+    }
+    // Nothing to place against at all: the placing fails anyway, distance is enough.
+    sight::supports(world, target).next().is_none()
+        || sight::aim_place(world, eye, target, sight::BLOCK_REACH).is_some()
 }
 
 fn column_dist(p: BlockPos, x: i32, z: i32) -> f64 {
@@ -235,7 +266,7 @@ pub fn find_path(
     let mut expanded = 0;
     let mut neighbours = Vec::with_capacity(16);
     while let Some(Open { pos, h, .. }) = open.pop() {
-        if goal.reached(pos) {
+        if goal.reached(world, pos) {
             return build(&seen, pos, true, expanded);
         }
         expanded += 1;
@@ -284,6 +315,12 @@ fn build(seen: &Seen, end: BlockPos, complete: bool, expanded: usize) -> Path {
         cost,
         expanded,
     }
+}
+
+/// Whether the search may dig `p` with `opts`: no container, hazard or fluid, nothing that
+/// pours in from above or beside lava, and a tool (or the hand) breaks it in time.
+pub fn diggable(world: &impl BlockView, data: &GameData, opts: &Options, p: BlockPos) -> bool {
+    Terrain::new(world, data, opts).dig_cost(p).is_some()
 }
 
 /// Whether the bot can stand at `pos` (passable feet and head, solid floor).

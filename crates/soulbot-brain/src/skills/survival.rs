@@ -204,22 +204,18 @@ impl Skill for Sleep {
                 other => other,
             };
         };
-        if !util::in_reach(ctx.body.eye(), bed, 3.5) {
+        let hit = util::block_aim(ctx, bed);
+        let Some(hit) = hit.filter(|_| util::in_reach(ctx.body.eye(), bed, 3.5)) else {
             let w = self
                 .walk
                 .get_or_insert_with(|| GoTo::new(PathGoal::Reach(bed, 3.0), "bed"));
             return match w.tick(ctx) {
                 Status::Failed(e) => Status::Failed(e),
+                Status::Done if hit.is_none() => Status::Failed(format!("{bed} is not in view")),
                 _ => Status::Running,
             };
-        }
-        ctx.out.look_at(ctx.body, util::center(bed));
-        ctx.out.act(Action::UseOn {
-            hand: Hand::Main,
-            pos: bed,
-            face: soulbot_net::Face::Up,
-            cursor: [0.5, 0.5, 0.5],
-        });
+        };
+        util::click_on(ctx, &hit, Hand::Main);
         self.used_at = Some(ctx.tick);
         Status::Running
     }

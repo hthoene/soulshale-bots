@@ -137,27 +137,26 @@ impl Opener {
             }
             return Status::Running;
         }
-        if !util::in_reach(ctx.body.eye(), self.pos, 4.0) {
+        let hit = util::block_aim(ctx, self.pos);
+        if !util::in_reach(ctx.body.eye(), self.pos, 4.0) || hit.is_none() {
             let w = self.walk.get_or_insert_with(|| {
                 GoTo::new(PathGoal::Reach(self.pos, 3.5), self.pos.to_string())
             });
-            if let Status::Failed(e) = w.tick(ctx) {
-                return Status::Failed(e);
-            }
-            return Status::Running;
+            return match w.tick(ctx) {
+                Status::Failed(e) => Status::Failed(e),
+                Status::Done if hit.is_none() => {
+                    Status::Failed(format!("{} is not in view", self.pos))
+                }
+                _ => Status::Running,
+            };
         }
         if ctx.world.menu.is_some() {
             ctx.out.act(Action::CloseMenu);
             return Status::Running;
         }
-        let face = util::face_towards(ctx.body.eye(), self.pos);
-        ctx.out.look_at(ctx.body, util::face_center(self.pos, face));
-        ctx.out.act(Action::UseOn {
-            hand: Hand::Main,
-            pos: self.pos,
-            face,
-            cursor: [0.5, 0.5, 0.5],
-        });
+        if let Some(hit) = hit {
+            util::click_on(ctx, &hit, Hand::Main);
+        }
         self.used_at = Some(ctx.tick);
         Status::Running
     }
