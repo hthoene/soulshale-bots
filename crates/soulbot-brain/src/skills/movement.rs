@@ -108,7 +108,7 @@ impl GoTo {
     }
 
     /// Places the step's block; true when nothing (more) is to be placed.
-    fn place_block(&mut self, ctx: &mut Ctx<'_>, step: &Step, from: BlockPos) -> bool {
+    fn place_block(&mut self, ctx: &mut Ctx<'_>, step: &Step) -> bool {
         let Some(target) = step.place else {
             return true;
         };
@@ -116,9 +116,9 @@ impl GoTo {
             return true;
         }
         if step.kind == MoveKind::Pillar {
-            // Jump, then place under the feet once they are above the block.
+            // Jump, then place under the feet once they are above the target block.
             ctx.out.controls.jump = true;
-            if ctx.body.pos[1] < f64::from(from.y) + 1.0 {
+            if ctx.body.pos[1] < f64::from(target.y) + 1.0 {
                 return false;
             }
         }
@@ -266,7 +266,7 @@ impl Skill for GoTo {
         } else {
             path.steps.get(self.index - 1).map_or(feet, |s| s.to)
         };
-        if !self.place_block(ctx, step, from) {
+        if !self.place_block(ctx, step) {
             return Status::Running;
         }
         let dir = (step.to.x - from.x, step.to.z - from.z);

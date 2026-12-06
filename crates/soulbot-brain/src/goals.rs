@@ -158,8 +158,8 @@ impl Default for GoalRegistry {
                 }))
             },
         );
-        r.register("chat", "Obey chat: '<name|bots> follow me|come here|stop|get <item> [n]|goto x y z|mine <block> [n]'.", |_| {
-            Ok(Box::new(ChatControl::default()))
+        r.register("chat", "Obey chat: '<name|bots> follow me|come here|stop|continue|get <item> [n]|goto x y z|mine <block> [n]'. {goal?}: worked on while no command runs.", |v| {
+            Ok(Box::new(ChatControl::new(v)?))
         });
         r.register(
             "sequence",
@@ -269,8 +269,15 @@ fn f64_param(v: &Value, key: &str, default: f64) -> f64 {
 
 fn pos_param(v: &Value) -> Result<BlockPos, String> {
     let c = |k: &str| {
+        // Whole numbers or decimals (block coordinates of a player's position).
         v.get(k)
-            .and_then(Value::as_i64)
+            .and_then(|n| {
+                n.as_i64().or_else(|| {
+                    n.as_f64()
+                        .filter(|f| f.is_finite())
+                        .map(|f| f.floor() as i64)
+                })
+            })
             .and_then(|n| i32::try_from(n).ok())
             .ok_or_else(|| format!("missing \"{k}\""))
     };
@@ -817,11 +824,33 @@ impl Goal for Sequence {
 #[derive(Debug, Default)]
 pub struct ChatControl {
     inner: Option<Box<dyn Goal>>,
+    /// Worked on while no chat command runs; resumed when one ends or on `continue`.
+    background: Option<Box<dyn Goal>>,
     seen: u64,
     last_sender: Option<String>,
 }
 
 impl ChatControl {
+    fn new(v: &Value) -> Result<Self, String> {
+        let background = match v.get("goal") {
+            Some(g) => Some(GoalRegistry::default().create(g)?),
+            None => None,
+        };
+        Ok(Self {
+            background,
+            ..Self::default()
+        })
+    }
+
+    /// The goal that runs now: the chat command, else the background goal.
+    fn active(&mut self) -> Option<&mut Box<dyn Goal>> {
+        if self.inner.is_some() {
+            self.inner.as_mut()
+        } else {
+            self.background.as_mut()
+        }
+    }
+
     fn command(&mut self, ctx: &mut Ctx<'_>, sender: &str, text: &str) -> Option<Box<dyn Goal>> {
         let words: Vec<&str> = text.split_whitespace().collect();
         let registry = GoalRegistry::default();
@@ -832,6 +861,11 @@ impl ChatControl {
                 json!({"type": "goto", "x": e.pos[0].floor(), "y": e.pos[1].floor(), "z": e.pos[2].floor()})
             }
             ["stop", ..] => json!({"type": "idle"}),
+            ["continue", ..] => {
+                let name = self.background.as_ref()?.name();
+                ctx.out.act(crate::Action::Chat(format!("ok: {name}")));
+                return None;
+            }
             ["get", item, rest @ ..] => {
                 json!({"type": "obtain", "item": item, "count": rest.first().and_then(|c| c.parse::<u64>().ok()).unwrap_or(1)})
             }
@@ -852,24 +886,29 @@ impl ChatControl {
 
 impl Goal for ChatControl {
     fn name(&self) -> String {
-        match &self.inner {
+        match self.inner.as_ref().or(self.background.as_ref()) {
             Some(g) => format!("chat: {}", g.name()),
             None => "chat: listening".to_owned(),
         }
     }
 
     fn next(&mut self, ctx: &mut Ctx<'_>) -> Plan {
-        match self.inner.as_mut().map(|g| g.next(ctx)) {
-            Some(Plan::Done | Plan::Failed(_)) | None => {
-                self.inner = None;
-                Plan::Wait
+        loop {
+            let commanded = self.inner.is_some();
+            match self.active().map(|g| g.next(ctx)) {
+                None => return Plan::Wait,
+                Some(Plan::Done | Plan::Failed(_)) if commanded => self.inner = None,
+                Some(Plan::Done | Plan::Failed(_)) => {
+                    self.background = None;
+                    return Plan::Wait;
+                }
+                Some(p) => return p,
             }
-            Some(p) => p,
         }
     }
 
     fn finished(&mut self, skill: &str, status: &Status) {
-        if let Some(g) = self.inner.as_mut() {
+        if let Some(g) = self.active() {
             g.finished(skill, status);
         }
     }
@@ -902,12 +941,16 @@ impl Goal for ChatControl {
             } else {
                 continue;
             };
+            if rest.trim() == "continue" && self.inner.is_some() {
+                self.inner = None;
+                changed = true;
+            }
             if let Some(goal) = self.command(ctx, &sender, &rest) {
                 self.inner = Some(goal);
                 self.last_sender = Some(sender);
                 changed = true;
             }
         }
-        changed
+        changed || self.active().is_some_and(|g| g.interrupt(ctx))
     }
 }
