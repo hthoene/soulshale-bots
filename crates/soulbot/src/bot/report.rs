@@ -63,6 +63,7 @@ impl Bot {
             "goal_state": goal_state,
             "activity": self.brain.activity(),
             "direct": self.brain.direct_action(),
+            "reflex": self.brain.reflex_name(),
             "reflexes": self.brain.reflexes.switches.names(),
             "humanlike": self.human.is_some(),
             "sneak": self.brain.toggles.sneak,

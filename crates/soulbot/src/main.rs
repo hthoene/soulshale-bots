@@ -35,7 +35,7 @@ struct ServerArgs {
     #[arg(long)]
     no_reflexes: bool,
     /// Reflexes to run: `respawn,eat` (only these), `-fight,-flee` (all but these). Names:
-    /// respawn, lava, air, creeper, flee, fight, eat, sleep, torch, pickup.
+    /// respawn, lava, air, creeper, shelter, flee, retreat, fight, eat, sleep, torch, pickup.
     #[arg(long, conflicts_with = "no_reflexes")]
     reflexes: Option<String>,
     /// Exact, machine-like movement: no smooth head turns, glances, arm swings, sprint-jumps,
@@ -154,11 +154,11 @@ enum Cmd {
         #[arg(long, value_delimiter = ',', default_value = "none,stone,iron")]
         gear: Vec<String>,
         /// Mob scenarios: zombie, skeleton, spider, creeper, enderman, drowned, witch,
-        /// pillager, slime, group.
+        /// pillager, slime, blaze, group.
         #[arg(
             long,
             value_delimiter = ',',
-            default_value = "zombie,skeleton,spider,creeper,enderman,drowned,witch,pillager,slime,group"
+            default_value = "zombie,skeleton,spider,creeper,enderman,drowned,witch,pillager,slime,blaze,group"
         )]
         mobs: Vec<String>,
         /// Runs per gear and mob (run i uses seed + i).
@@ -172,6 +172,12 @@ enum Cmd {
         /// Keep each fight's per-tick record in this directory.
         #[arg(long)]
         record: Option<PathBuf>,
+        /// The night test (work goal, growing waves of mobs) instead of the mob fights.
+        #[arg(long)]
+        night: bool,
+        /// Reflex switches for the bot, e.g. `-retreat,-shelter` (default: all on).
+        #[arg(long)]
+        reflexes: Option<String>,
     },
     /// List the goal types.
     Goals,
@@ -333,6 +339,8 @@ async fn run(cmd: Cmd) -> Result<(), String> {
             seed,
             timeout,
             record,
+            night,
+            reflexes,
         } => {
             let fleet = fleet(&server)?;
             if let Some(dir) = &record {
@@ -346,6 +354,8 @@ async fn run(cmd: Cmd) -> Result<(), String> {
                 seed,
                 timeout,
                 record,
+                night,
+                reflexes,
             };
             let result = soulbot::arena::run(&fleet, &spec).await?;
             println!("{result}");

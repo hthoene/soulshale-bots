@@ -3,12 +3,25 @@
 
 /// Reach the bot attacks from (Vanilla's entity interaction range is 3.0, eyes to hitbox).
 pub const REACH: f64 = 2.9;
-/// Arrow speed of a fully drawn bow (blocks per tick).
-const ARROW_SPEED: f64 = 3.0;
-/// Arrow gravity per tick.
-const ARROW_GRAVITY: f64 = 0.05;
-/// Arrow drag per tick.
-const ARROW_DRAG: f64 = 0.99;
+/// A projectile's flight: speed at launch (blocks per tick), gravity per tick.
+#[derive(Debug, Clone, Copy)]
+pub struct Flight {
+    pub speed: f64,
+    pub gravity: f64,
+}
+
+/// An arrow from a fully drawn bow.
+pub const ARROW: Flight = Flight {
+    speed: 3.0,
+    gravity: 0.05,
+};
+/// A thrown snowball.
+pub const SNOWBALL: Flight = Flight {
+    speed: 1.5,
+    gravity: 0.03,
+};
+/// Drag of arrows and thrown items per tick.
+const DRAG: f64 = 0.99;
 
 /// How to fight a kind of mob.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,11 +83,16 @@ pub fn best_weapon(items: &[(u16, f64, u64)]) -> Option<u16> {
 /// Where to aim a fully drawn bow from `eye` to hit `target` (centre) moving with
 /// `velocity` blocks per tick: ahead by the arrow's flight time, above by its drop.
 pub fn bow_aim(eye: [f64; 3], target: [f64; 3], velocity: [f64; 3]) -> [f64; 3] {
+    throw_aim(eye, target, velocity, ARROW)
+}
+
+/// Where to aim a projectile of `flight` (see [`bow_aim`]).
+pub fn throw_aim(eye: [f64; 3], target: [f64; 3], velocity: [f64; 3], flight: Flight) -> [f64; 3] {
     let mut aim = target;
     // Two rounds: the lead changes the distance, which changes the flight time.
     for _ in 0..2 {
         let h = ((aim[0] - eye[0]).powi(2) + (aim[2] - eye[2]).powi(2)).sqrt();
-        let t = flight_ticks(h);
+        let t = flight_ticks(h, flight.speed);
         aim = [
             target[0] + velocity[0] * t,
             target[1],
@@ -82,21 +100,21 @@ pub fn bow_aim(eye: [f64; 3], target: [f64; 3], velocity: [f64; 3]) -> [f64; 3] 
         ];
     }
     let h = ((aim[0] - eye[0]).powi(2) + (aim[2] - eye[2]).powi(2)).sqrt();
-    let t = flight_ticks(h);
-    [aim[0], aim[1] + 0.5 * ARROW_GRAVITY * t * t, aim[2]]
+    let t = flight_ticks(h, flight.speed);
+    [aim[0], aim[1] + 0.5 * flight.gravity * t * t, aim[2]]
 }
 
-/// Ticks an arrow needs for `h` blocks horizontally (with drag).
-fn flight_ticks(h: f64) -> f64 {
-    let (mut x, mut v, mut t) = (0.0, ARROW_SPEED, 0.0);
+/// Ticks a projectile launched at `speed` needs for `h` blocks horizontally (with drag).
+fn flight_ticks(h: f64, speed: f64) -> f64 {
+    let (mut x, mut v, mut t) = (0.0, speed, 0.0);
     while x < h && t < 100.0 {
         x += v;
-        v *= ARROW_DRAG;
+        v *= DRAG;
         t += 1.0;
     }
     if t > 0.0 && x > h {
         // Part of the last tick.
-        t -= (x - h) / (v / ARROW_DRAG);
+        t -= (x - h) / (v / DRAG);
     }
     t
 }

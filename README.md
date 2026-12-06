@@ -63,11 +63,13 @@ spawn (`--reflexes`, `reflexes` of `spawn_bot`) and while the bot runs (`set_ref
 | `lava` | Gets out of lava. |
 | `air` | Swims up for air. |
 | `creeper` | Runs from hissing creepers (and from any creeper when it will not fight it). |
+| `shelter` | Last resort when a fight is lost and retreating failed: digs three blocks down, closes the hole above with its cheapest block and climbs out when the danger is gone or day comes. Never just because it is night. |
 | `flee` | Runs from mobs it can outrun when low on health, until healed; fights back when cornered. |
+| `retreat` | Gets out of a fight it judges it cannot win: takes cover from shooters, holds a dead end where one mob reaches at a time, or runs; back to fighting or work once the fight can be won (healed, fewer mobs) or the mobs are gone. |
 | `fight` | Fights hostile mobs, angry neutral ones and whatever hurt it (see [Combat](#combat)). |
 | `eat` | Eats when hungry. |
 | `sleep` | Sleeps at night when a bed is near. |
-| `torch` | Places torches in dark tunnels. |
+| `torch` | Places torches in dark tunnels, and at night around itself when it has 8 or more. |
 | `pickup` | Picks up drops nearby. |
 
 A switch spec is `true`/`false` (all), names that are on (`respawn,eat` or `["respawn","eat"]`),
@@ -244,9 +246,19 @@ click at Vanilla's reach (3 blocks), no packets a Vanilla client would not send.
   hit up there) and hits down, then steps off when they are gone.
 - **Health**: below 4 hearts it runs from mobs it can outrun until it has healed (eating
   while hurt keeps natural regeneration going) and fights back when cornered.
+- **Judging the fight**: before and during a fight it estimates the damage it would take
+  until all threats within 16 blocks are dead (their count, health and attack from Vanilla's
+  entity attributes; shooters, creepers in a crowd; its own weapon, sweeps, armour, shield,
+  bow, a pillar against walking mobs, regeneration from a full food bar) against its health
+  less two hearts. It fights what it can beat (one to three zombies with a sword) and keeps
+  working between fights; when the estimate tips over, or it lost three hearts in five
+  seconds, it disengages early (reflex `retreat`), and only when that fails it digs in
+  (`shelter`). Shooters it can neither reach nor shoot (a blaze over the void without a bow)
+  count as unwinnable: it hides from them and fights once they come close. With a bow it
+  shoots anything out of reach on foot; without one, snowballs at blazes.
 
 Everything comes from the seed and the server's ticks, works with humanlike mode, and each
-part follows the reflex switches (`fight`, `flee`, `creeper`).
+part follows the reflex switches (`fight`, `flee`, `retreat`, `shelter`, `creeper`).
 
 ### Arena test
 
@@ -257,12 +269,34 @@ bot name (default `Arena`) and prints one JSON line per run and a summary.
 
 ```sh
 soulbot arena --server 127.0.0.1:25565 --runs 3 \
-    [--gear none,stone,iron] [--mobs zombie,skeleton,spider,creeper,enderman,drowned,witch,pillager,slime,group]
+    [--gear none,stone,iron] [--mobs zombie,skeleton,spider,creeper,enderman,drowned,witch,pillager,slime,blaze,group] \
+    [--reflexes -retreat,-shelter] [--night]
 ```
 
 Gear tiers: `none`; `stone` (stone sword, bread); `iron` (iron sword and axe, shield, bow, 32
 arrows, iron armour, bread, cobblestone), all given into the inventory. `group` is three
-zombies, two skeletons, a spider and a creeper around the bot.
+zombies, two skeletons, a spider and a creeper around the bot. `blaze` hovers over the void
+beyond the platform's edge (out of reach on foot), with a short wall near the bot.
+
+`--night` runs the night test instead: per gear tier and run, a bot with a work goal (mine
+the hay bale pile in the middle) on a walled 61×61 dirt platform with a short wall and a
+dead end, and every 45 seconds a bigger wave of mobs at the walls (1 zombie; 2; 2 and a
+skeleton; …; 5 zombies, 2 skeletons, a creeper and 2 spiders), each its own encounter (what
+is left of the last wave is removed, the bot's health carries over). Each run line has
+whether and when the bot died, the share of the night it worked, fought, retreated (also
+fleeing and running from creepers) and sheltered, how often it retreated and sheltered, the
+hay it mined and the damage it took.
+
+Night test before (`--reflexes -retreat,-shelter`) and after the fight judgement (Soulshale,
+profile `vanilla`, seeds 1–2, two runs per tier):
+
+| Gear | Deaths | Waves survived | Worked | Hay mined | Damage taken |
+|---|---|---|---|---|---|
+| none | 2/2 → 2/2 | 3.0 → 3.0 | 60 % → 60 % | 43 → 41 | 32.5 → 32.7 |
+| stone | 2/2 → 2/2 | 4.0 → 2.0 | 60 % → 40 % | 54 → 23 | 44.1 → 31.3 |
+| iron | 1/2 → 0/2 | 5.0 → 6.0 | 60 % → 70 % | 66 → 78 | 36.4 → 9.3 |
+
+The `blaze` fight without gear: survived 0/2 → 1/2.
 
 Each run line also has `hits` (the same as the `hits` of `status`): the attacks the bot sent,
 what Vanilla's `Player.attack` makes of each from what the bot sent before (crit, full strength,

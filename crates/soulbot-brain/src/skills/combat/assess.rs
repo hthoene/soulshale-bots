@@ -1,0 +1,282 @@
+//! Judging a fight before and during it, like a good player: who attacks (count, kind,
+//! melee or ranged, creepers in a group), what the bot has (health, armour, weapon, shield,
+//! bow, food) and whether it can win without dying. The result is an estimate for the
+//! bot's own decisions, never reported as a fact.
+
+use soulbot_net::BlockPos;
+use soulbot_world::{BlockView, Entity, World};
+
+use super::tactics::{self, Style};
+use super::{gear, is_threat};
+use crate::Ctx;
+use crate::util;
+
+/// Health the bot keeps in reserve (two hearts).
+const RESERVE: f64 = 4.0;
+/// Seconds a mob attacks per hit in melee (Vanilla's melee goal: every 20 ticks).
+const MELEE_INTERVAL: f64 = 1.0;
+/// How fast mobs close in (blocks per second, a zombie walks about 4.6).
+const APPROACH: f64 = 4.0;
+
+/// How a fight looks.
+#[derive(Debug, Clone, Default)]
+pub struct Odds {
+    /// Threats within 16 blocks.
+    pub threats: usize,
+    pub melee: usize,
+    pub shooters: usize,
+    /// Shooters the bot can neither reach nor shoot at.
+    pub unreachable: usize,
+    /// Expected damage the bot takes until all are dead, over its health budget
+    /// (infinite when it cannot win at all).
+    pub ratio: f64,
+    /// Every threat is slower than a sprinting player and does not teleport or climb.
+    pub outrun: bool,
+    /// The nearest threat.
+    pub nearest: Option<i32>,
+}
+
+impl Odds {
+    /// Nothing to fight.
+    pub fn calm(&self) -> bool {
+        self.threats == 0
+    }
+}
+
+/// Damage per second a mob deals to an unarmoured player when it attacks without pause
+/// (melee from its `attack_damage` attribute; shooters and potions from their attack
+/// cycles on normal difficulty, with a share of misses).
+fn mob_dps(e: &Entity) -> f64 {
+    match e.name() {
+        "skeleton" | "stray" | "bogged" => 1.1,
+        "pillager" => 1.2,
+        "blaze" => 1.8,
+        "ghast" => 1.5,
+        "breeze" => 0.6,
+        "witch" => 1.5,
+        "evoker" => 2.0,
+        _ => attribute(e, "minecraft:attack_damage").unwrap_or(2.0) / MELEE_INTERVAL,
+    }
+}
+
+fn attribute(e: &Entity, name: &str) -> Option<f64> {
+    let id = soulbot_data::tables::registry::ATTRIBUTE.id(name)?;
+    e.info()?
+        .attributes
+        .iter()
+        .find(|(a, _)| *a == id)
+        .map(|(_, v)| *v)
+}
+
+fn mob_health(e: &Entity) -> f64 {
+    e.health.map_or_else(
+        || attribute(e, "minecraft:max_health").unwrap_or(20.0),
+        f64::from,
+    )
+}
+
+/// Worn armour points and toughness.
+fn armor(world: &World) -> (f64, f64) {
+    use soulbot_data::tables::registry::ATTRIBUTE;
+    let (a, t) = (
+        ATTRIBUTE.id("minecraft:armor"),
+        ATTRIBUTE.id("minecraft:armor_toughness"),
+    );
+    let mut out = (0.0, 0.0);
+    for s in soulbot_world::slot::ARMOR..soulbot_world::slot::ARMOR + 4 {
+        let item = world.inventory.get(s).item;
+        if item == 0 {
+            continue;
+        }
+        for m in soulbot_data::ItemId(item).info().modifiers {
+            if m.operation != 0 {
+                continue;
+            }
+            if Some(m.attribute) == a {
+                out.0 += m.amount;
+            } else if Some(m.attribute) == t {
+                out.1 += m.amount;
+            }
+        }
+    }
+    out
+}
+
+/// The share of a hit of `damage` that gets through armour (Vanilla's armour formula).
+pub fn armor_factor(armor: f64, toughness: f64, damage: f64) -> f64 {
+    let eff = (armor - damage / (2.0 + toughness / 4.0))
+        .max(armor / 5.0)
+        .min(20.0);
+    1.0 - eff / 25.0
+}
+
+/// Whether the bot can get to the mob on foot: it stands or hovers just above ground and
+/// is not far above or below the bot.
+pub fn reachable(world: &World, me: [f64; 3], e: &Entity) -> bool {
+    let feet = BlockPos::containing(e.pos[0], e.pos[1] + 0.1, e.pos[2]);
+    let ground = (1..=3).any(|d| {
+        world
+            .state(feet.offset(0, -d, 0))
+            .is_some_and(|s| !s.collision_shape().is_empty())
+    });
+    ground && (e.pos[1] - me[1]).abs() < 3.5
+}
+
+/// What the bot can shoot with: a bow with arrows hits anything, snowballs only blazes.
+fn can_shoot(world: &World, e: &Entity) -> bool {
+    let has = |n: &str| soulbot_data::item(n).is_some_and(|i| world.inventory.count(i) > 0);
+    (has("bow") && has("arrow")) || (e.name() == "blaze" && has("snowball"))
+}
+
+/// One threat as the estimate sees it.
+struct Foe {
+    dist: f64,
+    dps: f64,
+    /// Seconds the bot needs to kill it once it turns to it (infinite: cannot).
+    kill: f64,
+    melee: bool,
+    /// Seconds until it can hit (melee mobs walk up first).
+    arrives: f64,
+}
+
+/// Judges the fight around the bot.
+pub fn assess(ctx: &Ctx<'_>) -> Odds {
+    estimate(ctx, false)
+}
+
+/// Judges the fight as if the melee mobs came one at a time and no shooter saw the bot (a
+/// dead end out of sight): only the damage of the one in front while the bot kills it.
+pub fn one_at_a_time(ctx: &Ctx<'_>) -> Odds {
+    estimate(ctx, true)
+}
+
+fn estimate(ctx: &Ctx<'_>, single_file: bool) -> Odds {
+    let w = ctx.world;
+    let me = ctx.body.pos;
+    let mobs = w.nearby_entities(16.0, |e| {
+        is_threat(e, w, ctx.tick) || (e.name() == "creeper" && e.dist_sq(me) < 100.0)
+    });
+    let mut odds = Odds {
+        threats: mobs.len(),
+        outrun: true,
+        nearest: mobs.first().map(|e| e.id),
+        ..Odds::default()
+    };
+    if mobs.is_empty() {
+        return odds;
+    }
+    let weapon = gear::best_weapon(w).unwrap_or(0);
+    // Hits at full cooldown, some of them critical.
+    let mut my_dps = tactics::dps(util::attack_damage(weapon), util::attack_interval(weapon)) * 1.2;
+    let (arm, tough) = armor(w);
+    let shield = gear::has_shield(w);
+    let scaffold = util::scaffold_count(w, ctx.keep);
+    let melee_near = mobs
+        .iter()
+        .filter(|e| {
+            matches!(tactics::style(e.name()), Style::Melee | Style::Enderman)
+                && e.dist_sq(me) < 100.0
+        })
+        .count();
+    let sword = weapon != 0 && soulbot_data::ItemId(weapon).info().name.ends_with("_sword");
+    if sword && melee_near >= 2 {
+        // Sweeps hurt (and knock back) the mobs next to the target too.
+        my_dps *= 1.5;
+    }
+    let climbers = mobs
+        .iter()
+        .any(|e| matches!(e.name(), "spider" | "cave_spider"));
+    let mut foes: Vec<Foe> = Vec::with_capacity(mobs.len());
+    for e in &mobs {
+        let style = tactics::style(e.name());
+        let dist = e.dist_sq(me).sqrt();
+        let melee = matches!(style, Style::Melee | Style::Enderman | Style::Creeper);
+        let shooter = matches!(style, Style::Ranged | Style::Rush) && !melee;
+        let walk = reachable(w, me, e);
+        let shoot = can_shoot(w, e);
+        let mut dps = mob_dps(e);
+        if style == Style::Creeper {
+            // Alone it is hit and backed off from; in a crowd its blast is hard to avoid.
+            dps = if melee_near > 1 { 4.0 } else { 1.0 };
+        }
+        dps *= armor_factor(arm, tough, dps.max(2.0));
+        if shield {
+            // Raised while a shooter aims and while the weapon recharges.
+            dps *= 0.4;
+        }
+        let health = mob_health(e);
+        let kill = if walk {
+            health / my_dps + 1.0 + if shooter { dist / 5.0 } else { 0.0 }
+        } else if shoot {
+            health / 4.0 + 1.0
+        } else {
+            f64::INFINITY
+        };
+        odds.melee += usize::from(melee);
+        odds.shooters += usize::from(shooter);
+        odds.unreachable += usize::from(shooter && !walk && !shoot);
+        odds.outrun &= tactics::can_outrun(e.name());
+        foes.push(Foe {
+            dist,
+            dps,
+            kill,
+            melee,
+            arrives: if melee {
+                (dist - 2.0).max(0.0) / APPROACH
+            } else {
+                0.0
+            },
+        });
+    }
+    // A pillar keeps walking melee mobs (no spiders) away while it hits down.
+    let pillar = melee_near >= 3 && scaffold >= 2 && !climbers && odds.shooters == 0;
+    // The nearest first. Melee mobs hit less often than they could: the bot keeps them at
+    // the edge of reach between its hits, knockback pushes them back, and they get in each
+    // other's way.
+    foes.sort_by(|a, b| a.dist.total_cmp(&b.dist));
+    let mut elapsed = 0.0;
+    let mut damage = 0.0;
+    for f in &foes {
+        elapsed += f.kill;
+        let mut dps = f.dps;
+        if f.melee {
+            dps *= if pillar { 0.15 } else { 0.4 };
+        }
+        let exposed = if single_file {
+            if f.melee { f.kill } else { 0.0 }
+        } else {
+            (elapsed - f.arrives).max(0.0)
+        };
+        damage += if exposed.is_finite() {
+            dps * exposed
+        } else {
+            f64::INFINITY
+        };
+    }
+    let p = &w.player;
+    let regen = if p.food >= 18 {
+        elapsed.min(120.0) / 4.0
+    } else {
+        0.0
+    };
+    let budget = (f64::from(p.health) - RESERVE + regen).max(0.5);
+    odds.ratio = if damage.is_finite() {
+        damage / budget
+    } else {
+        f64::INFINITY
+    };
+    odds
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn armour_takes_its_share() {
+        assert!((armor_factor(0.0, 0.0, 3.0) - 1.0).abs() < 1e-9);
+        // Full iron (15 points) against a zombie hit of 3: 15 - 1.5 = 13.5 → 46 % through.
+        assert!((armor_factor(15.0, 0.0, 3.0) - 0.46).abs() < 1e-9);
+        assert!(armor_factor(20.0, 8.0, 30.0) > armor_factor(20.0, 8.0, 3.0));
+    }
+}
