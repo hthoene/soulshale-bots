@@ -103,7 +103,10 @@ fn plan(ctx: &Ctx<'_>, threats: &[&Entity], tried: &[BlockPos]) -> Result<Mode, 
     {
         return Ok(Mode::Choke(p));
     }
-    if threats.iter().all(|e| tactics::can_outrun(e.name())) && room_to_run(ctx, threats) {
+    if !assess::holds_ground(ctx.world)
+        && threats.iter().all(|e| tactics::can_outrun(e.name()))
+        && room_to_run(ctx, threats)
+    {
         return Ok(Mode::Run);
     }
     Err("cannot run from them and no cover nearby".to_owned())

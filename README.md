@@ -69,7 +69,7 @@ spawn (`--reflexes`, `reflexes` of `spawn_bot`) and while the bot runs (`set_ref
 | `creeper` | Runs from hissing creepers (and from any creeper when it will not fight it). |
 | `shelter` | Last resort when a fight is clearly lost and there is nowhere to get away to: only when the hole is closed before the nearest melee mob gets there, digs three blocks down, closes the hole above with its cheapest block, eats while it waits and climbs out when the danger is gone (still weak: nothing within 32 blocks) or day comes. Never just because it is night. |
 | `flee` | Runs from mobs it can outrun when low on health, until healed; fights back when cornered. |
-| `retreat` | Gets out of a fight it judges it cannot win, only where there is somewhere to go: cover when only shooters are around, a narrow dead end where one mob reaches at a time, or open ground far enough to get out of the mobs' follow range; back to fighting or work once the fight can be won with the mobs right at it (healed, fewer mobs) or the mobs are gone. |
+| `retreat` | Gets out of a fight it judges it cannot win, only where there is somewhere to go: cover when only shooters are around, a narrow dead end where one mob reaches at a time, or open ground far enough to get out of the mobs' follow range (not when armoured with a shield); back to fighting or work once the fight can be won with the mobs right at it (healed, fewer mobs) or the mobs are gone. |
 | `fight` | Fights hostile mobs, angry neutral ones and whatever hurt it (see [Combat](#combat)). |
 | `eat` | Eats when hungry. |
 | `sleep` | Sleeps at night when a bed is near. |
@@ -249,7 +249,11 @@ click at Vanilla's reach (3 blocks), no packets a Vanilla client would not send.
 - **Crowds**: against three or more melee mobs the bot pillars up two blocks (zombies cannot
   hit up there) and hits down, then steps off when they are gone.
 - **Health**: below 4 hearts it runs from mobs it can outrun until it has healed (eating
-  while hurt keeps natural regeneration going) and fights back when cornered.
+  while hurt keeps natural regeneration going) and fights back when cornered or when a mob
+  it cannot outrun (a spider) is close; armoured with a shield it does not run at all
+  (running only gives the mobs free hits from behind) and fights on behind the shield.
+  Hurt in a long fight, it eats in a lull, when no melee mob can reach it before the meal
+  is done.
 - **Judging the fight**: before and during a fight it estimates the damage it would take
   until all threats within 16 blocks are dead (their count, health and attack from Vanilla's
   entity attributes; shooters, creepers in a crowd; its own weapon, sweeps, armour, shield,

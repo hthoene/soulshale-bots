@@ -7,7 +7,7 @@ use std::collections::VecDeque;
 
 use soulbot_net::BlockPos;
 
-use crate::skills::assess::assess;
+use crate::skills::assess::{approach_speed, assess, holds_ground};
 use crate::skills::{
     CollectDrops, Disengage, Eat, Fight, GoTo, PlaceNearby, Respawn, Retreat, SealWater, Shelter,
     Sleep, is_threat, leak, tactics,
@@ -483,11 +483,58 @@ impl Reflexes {
                 return Some(Want::Shelter);
             }
         }
-        if (health <= 8.0 || (fleeing && health < 14.0)) && outrun && ok(Kind::Flee) {
+        // A lull in the fight (no melee mob close): eat, so natural regeneration goes on
+        // during a long fight instead of only after it.
+        if lull_meal(ctx, current == Some(Kind::Eat)) && ok(Kind::Eat) {
+            return Some(Want::Eat);
+        }
+        // Running only from what the bot outruns (and never when armoured behind a shield):
+        // a mob that does not fall behind (a spider) close by is fought, and a running bot
+        // only turns to one at its heels (so it does not switch back and forth as the
+        // nearest mob changes).
+        let caught = |r: f64| {
+            !w.nearby_entities(r, |e| is_threat(e, w, t) && !tactics::can_outrun(e.name()))
+                .is_empty()
+        };
+        let outrun = if fleeing {
+            !caught(3.0)
+        } else {
+            outrun && !caught(8.0)
+        };
+        if (health <= 8.0 || (fleeing && health < 14.0))
+            && outrun
+            && !holds_ground(w)
+            && ok(Kind::Flee)
+        {
             return Some(Want::Flee(id));
         }
         can_fight.then_some(Want::Fight(id))
     }
+}
+
+/// Seconds a meal takes (32 ticks) and some margin: eating starts only when no melee mob
+/// can get to the bot before it is done, and goes on while none is about to hit.
+const MEAL_START: f64 = 2.0;
+const MEAL_KEEP: f64 = 0.5;
+
+/// Whether the bot is hurt, could eat and no melee mob reaches it soon.
+fn lull_meal(ctx: &Ctx<'_>, eating: bool) -> bool {
+    let w = ctx.world;
+    let p = &w.player;
+    if !(p.health < 14.0 && p.food < 20) || !has_food(ctx) {
+        return false;
+    }
+    let me = ctx.body.pos;
+    let need = if eating { MEAL_KEEP } else { MEAL_START };
+    w.nearby_entities(16.0, |e| {
+        is_threat(e, w, ctx.tick)
+            && matches!(
+                tactics::style(e.name()),
+                tactics::Style::Melee | tactics::Style::Enderman | tactics::Style::Creeper
+            )
+    })
+    .iter()
+    .all(|e| (e.dist_sq(me).sqrt() - 2.0).max(0.0) / approach_speed(e) >= need)
 }
 
 /// The fight odds at which digging in beats fighting (expected damage half again the
