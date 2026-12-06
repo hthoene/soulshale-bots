@@ -22,6 +22,7 @@ pub mod reflex;
 pub mod skills;
 pub mod util;
 pub mod value;
+pub mod wear;
 
 use std::fmt::Debug;
 
@@ -301,6 +302,10 @@ pub struct Brain {
     /// [`Goal::keeps`], refreshed now and then.
     keep: Vec<u16>,
     keep_at: u64,
+    /// When gear upkeep is checked next, and the upkeep step that runs.
+    upkeep_at: u64,
+    upkeep: Option<String>,
+    hand: wear::HandWatch,
 }
 
 impl Brain {
@@ -324,6 +329,9 @@ impl Brain {
             unstuck_rest: 0,
             keep: Vec::new(),
             keep_at: 0,
+            upkeep_at: 0,
+            upkeep: None,
+            hand: wear::HandWatch::default(),
         }
     }
 
@@ -491,6 +499,7 @@ impl Brain {
     }
 
     fn decide(&mut self, ctx: &mut Ctx<'_>) {
+        let tool_broke = self.hand.broke(ctx.world);
         if (self.reflexes.switches.any() || self.reflex.is_some()) && self.run_reflexes(ctx) {
             if let Some((kind, _)) = &self.reflex {
                 let why = format!("interrupted by reflex {}", kind.name());
@@ -529,6 +538,22 @@ impl Brain {
         if !matches!(self.state, GoalState::Active) {
             return;
         }
+        if tool_broke && let Some(mut s) = self.skill.take() {
+            // Not stuck with a broken tool: the goal plans again (a spare, a new one).
+            ctx.out
+                .note(format!("tool broke during {}: planning again", s.name()));
+            s.cancel(ctx);
+            self.recovering = false;
+        }
+        if self.skill.is_none() && ctx.tick >= self.upkeep_at {
+            self.upkeep_at = ctx.tick + 100;
+            if let Some(s) = wear::upkeep_skill(ctx) {
+                ctx.out.note(format!("gear: {}", s.name()));
+                self.upkeep = Some(s.name());
+                self.recovering = false;
+                self.skill = Some(s);
+            }
+        }
         if self.skill.is_none() {
             match self.goal.next(ctx) {
                 Plan::Skill(s) => {
@@ -558,6 +583,15 @@ impl Brain {
         let status = skill.tick(ctx);
         if status != Status::Running {
             let name = skill.name();
+            if self.upkeep.take().is_some_and(|u| u == name) {
+                // Gear upkeep is not the goal's business; a failed one rests a while.
+                if let Status::Failed(why) = &status {
+                    ctx.out.note(format!("{name} failed: {why}"));
+                    self.upkeep_at = ctx.tick + 1200;
+                }
+                self.skill = None;
+                return;
+            }
             if let Status::Failed(why) = &status {
                 ctx.out.note(format!("{name} failed: {why}"));
                 self.failures += 1;

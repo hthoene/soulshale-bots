@@ -20,13 +20,13 @@ const OPEN_WAIT: u32 = 40;
 
 /// The menu the bot works in: the inventory (container 0) or an open one.
 #[derive(Debug, Clone, Copy)]
-struct View<'a> {
-    world: &'a World,
-    menu: Option<&'a Menu>,
+pub(super) struct View<'a> {
+    pub(super) world: &'a World,
+    pub(super) menu: Option<&'a Menu>,
 }
 
 impl<'a> View<'a> {
-    fn get(&self, s: usize) -> &'a ItemStack {
+    pub(super) fn get(&self, s: usize) -> &'a ItemStack {
         match self.menu {
             Some(m) => m.get(s),
             None => self.world.inventory.get(s),
@@ -55,7 +55,7 @@ impl<'a> View<'a> {
             .find(|&s| !self.get(s).is_empty() && pred(self.get(s).item))
     }
 
-    fn empty(&self) -> Option<usize> {
+    pub(super) fn empty(&self) -> Option<usize> {
         self.player_slots()
             .into_iter()
             .find(|&s| self.get(s).is_empty())
@@ -64,13 +64,13 @@ impl<'a> View<'a> {
 
 /// Waits for the server's answer to the last click.
 #[derive(Debug, Default)]
-struct Clicker {
+pub(super) struct Clicker {
     waiting: Option<(i32, u32)>,
 }
 
 impl Clicker {
     /// True when the bot may click now.
-    fn ready(&mut self, view: &View<'_>) -> bool {
+    pub(super) fn ready(&mut self, view: &View<'_>) -> bool {
         match self.waiting.as_mut() {
             None => true,
             Some((state, ticks)) => {
@@ -86,7 +86,14 @@ impl Clicker {
         }
     }
 
-    fn click(&mut self, ctx: &mut Ctx<'_>, view: &View<'_>, s: usize, button: i8, mode: ClickMode) {
+    pub(super) fn click(
+        &mut self,
+        ctx: &mut Ctx<'_>,
+        view: &View<'_>,
+        s: usize,
+        button: i8,
+        mode: ClickMode,
+    ) {
         ctx.out.act(Action::Click {
             slot: i16::try_from(s).unwrap_or(0),
             button,
@@ -99,7 +106,7 @@ impl Clicker {
 /// Opens the block at `pos` (crafting table, furnace, chest): walk into reach, use it, wait
 /// for the menu.
 #[derive(Debug)]
-struct Opener {
+pub(super) struct Opener {
     pos: BlockPos,
     walk: Option<GoTo>,
     used_at: Option<u64>,
@@ -158,7 +165,7 @@ impl Opener {
 
 /// Finds a station block nearby or places one from the inventory.
 #[derive(Debug)]
-enum Station {
+pub(super) enum Station {
     Find,
     Place(PlaceNearby),
     Open(Opener),
@@ -166,7 +173,12 @@ enum Station {
 }
 
 impl Station {
-    fn tick(&mut self, ctx: &mut Ctx<'_>, block: &str, kinds: &'static [&'static str]) -> Status {
+    pub(super) fn tick(
+        &mut self,
+        ctx: &mut Ctx<'_>,
+        block: &str,
+        kinds: &'static [&'static str],
+    ) -> Status {
         loop {
             match self {
                 Station::Find => {

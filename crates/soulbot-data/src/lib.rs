@@ -9,6 +9,7 @@ mod fuel;
 mod loot;
 mod mining;
 mod recipe;
+mod repair;
 mod tags;
 
 use std::collections::HashMap;
@@ -20,6 +21,7 @@ pub use fuel::burn_ticks;
 pub use loot::Drop;
 pub use mining::{break_ticks, destroy_progress_per_tick, is_correct_tool, tool_speed};
 pub use recipe::{Ingredient, Recipe, RecipeKind};
+pub use repair::repair_materials;
 pub use soulshale_data as tables;
 pub use soulshale_data::block::{BlockId, BlockState};
 pub use soulshale_data::item::ItemId;

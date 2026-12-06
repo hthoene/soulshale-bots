@@ -586,6 +586,7 @@ dependencies = [
  "soulbot-physics",
  "soulbot-trace",
  "soulbot-world",
+ "soulshale-protocol",
 ]
 
 [[package]]

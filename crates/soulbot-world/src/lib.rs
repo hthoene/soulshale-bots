@@ -6,6 +6,7 @@
 //! `forget_level_chunk`), so memory follows the view distance.
 
 mod chunk;
+pub mod durability;
 mod entity;
 mod inventory;
 
@@ -17,6 +18,7 @@ use soulbot_net::event::Spawn;
 use soulbot_net::{BlockPos, ChatKind, Event, Locator, Session};
 
 pub use chunk::{Chunk, Section, SectionPool};
+pub use durability::Durability;
 pub use entity::Entity;
 pub use inventory::{Inventory, Menu, slot};
 
@@ -173,6 +175,21 @@ impl World {
 
     pub fn session(&self) -> &Session {
         &self.session
+    }
+
+    /// The enchantments of `stack` with their names (`mending`, without the namespace) from
+    /// the session's registry; `#id` when the server did not name one.
+    pub fn enchantments(&self, stack: &soulbot_net::ItemStack) -> Vec<(String, i32)> {
+        durability::enchantment_ids(stack)
+            .into_iter()
+            .map(|(id, level)| {
+                let name = self.session.entry("minecraft:enchantment", id).map_or_else(
+                    || format!("#{id}"),
+                    |n| n.trim_start_matches("minecraft:").to_owned(),
+                );
+                (name, level)
+            })
+            .collect()
     }
 
     pub fn set_session(&mut self, session: Session) {

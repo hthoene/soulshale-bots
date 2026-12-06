@@ -570,7 +570,16 @@ impl Goal for Mine {
                     ctx.out.note(format!("no tool for {}: {why}", self.name()));
                     Plan::Skill(Box::new(Explore::surface(32, 1)))
                 }
-                Some(Next::Have) | None => Plan::Skill(Box::new(MineBlock::new(p))),
+                Some(Next::Have) | None => {
+                    // A spare before the tool runs out with blocks still to go.
+                    let left = self.count - self.mined;
+                    match soulbot_world::BlockView::state(ctx.world, p)
+                        .and_then(|s| planner::spare_first(ctx, s, left))
+                    {
+                        Some(Next::Do(s)) => Plan::Skill(s),
+                        _ => Plan::Skill(Box::new(MineBlock::new(p))),
+                    }
+                }
             },
             None => Plan::Skill(Box::new(Explore::surface(48, 1))),
         }

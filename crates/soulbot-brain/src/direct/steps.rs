@@ -18,7 +18,7 @@ const WAIT_LIMIT: u32 = 100;
 /// Holds `item` in the main hand when one is asked for: `None` when ready, else the status.
 fn hold(ctx: &mut Ctx<'_>, item: Option<u16>, tries: &mut u32) -> Option<Status> {
     let item = item?;
-    match util::hold(ctx, |i| i == item) {
+    match util::hold_any(ctx, |i| i == item) {
         Held::Ready => None,
         Held::Pending => {
             *tries += 1;

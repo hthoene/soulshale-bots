@@ -38,16 +38,24 @@ fn armor_slot(equip_slot: u8) -> Option<usize> {
         .then(|| slot::ARMOR + usize::from(5 - equip_slot))
 }
 
-/// The best armour piece in storage that beats what is worn in its slot.
+/// The best armour piece in storage that beats what is worn in its slot (a worn precious
+/// piece at its durability reserve counts as nothing: it is swapped before it breaks).
 fn better_armor(world: &World) -> Option<u16> {
     let inv = &world.inventory;
+    let value = |s: &soulbot_net::ItemStack| {
+        if crate::wear::usable(s) {
+            armor_value(s.item)
+        } else {
+            0.0
+        }
+    };
     inv.storage_slots()
-        .map(|s| inv.get(s).item)
-        .filter(|&i| i != 0)
-        .filter_map(|i| {
-            let worn = armor_slot(soulbot_data::ItemId(i).info().equip_slot)?;
-            let gain = armor_value(i) - armor_value(inv.get(worn).item);
-            (gain > 0.0).then_some((gain, i))
+        .map(|s| inv.get(s))
+        .filter(|s| !s.is_empty() && crate::wear::usable(s))
+        .filter_map(|s| {
+            let worn = armor_slot(soulbot_data::ItemId(s.item).info().equip_slot)?;
+            let gain = armor_value(s.item) - value(inv.get(worn));
+            (gain > 0.0).then_some((gain, s.item))
         })
         .max_by(|a, b| a.0.total_cmp(&b.0).then(b.1.cmp(&a.1)))
         .map(|(_, i)| i)
@@ -57,8 +65,10 @@ pub fn shield() -> Option<u16> {
     soulbot_data::item("shield")
 }
 
+/// A usable shield in the offhand (not one kept back for repair).
 pub fn has_shield(world: &World) -> bool {
-    shield().is_some_and(|s| world.inventory.offhand().item == s)
+    let off = world.inventory.offhand();
+    shield().is_some_and(|s| off.item == s && !off.is_empty() && crate::wear::usable(off))
 }
 
 /// One step towards wearing the best armour and holding a shield in the offhand, like a
@@ -77,7 +87,15 @@ pub fn equip(ctx: &mut Ctx<'_>) -> bool {
         return true;
     }
     let Some(sh) = shield() else { return false };
-    if has_shield(ctx.world) || ctx.world.inventory.find(|i| i == sh).is_none() {
+    let inv = &ctx.world.inventory;
+    let spare = inv
+        .storage_slots()
+        .filter(|&s| s != slot::OFFHAND)
+        .any(|s| {
+            let st = inv.get(s);
+            st.item == sh && !st.is_empty() && crate::wear::usable(st)
+        });
+    if has_shield(ctx.world) || !spare {
         return false;
     }
     if util::hold(ctx, |i| i == sh) == Held::Ready {
@@ -86,13 +104,16 @@ pub fn equip(ctx: &mut Ctx<'_>) -> bool {
     true
 }
 
-/// The melee weapon with the most damage per second the bot carries (`None`: the hand).
+/// The melee weapon with the most damage per second the bot carries (`None`: the hand);
+/// precious weapons at their durability reserve are kept for repair.
 pub fn best_weapon(world: &World) -> Option<u16> {
     let inv = &world.inventory;
     let mut items: Vec<(u16, f64, u64)> = inv
         .storage_slots()
-        .map(|s| inv.get(s).item)
-        .filter(|&i| i != 0 && util::attack_damage(i) > 0.0)
+        .map(|s| inv.get(s))
+        .filter(|s| !s.is_empty() && crate::wear::usable(s))
+        .map(|s| s.item)
+        .filter(|&i| util::attack_damage(i) > 0.0)
         .map(|i| (i, util::attack_damage(i), util::attack_interval(i)))
         .collect();
     items.sort_unstable_by_key(|t| t.0);

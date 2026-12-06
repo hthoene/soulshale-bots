@@ -1,6 +1,6 @@
 //! Helpers shared by skills: item selection, tools, faces, scaffold blocks, food, weapons.
 
-use soulbot_data::{BlockState, GameData, break_ticks, is_correct_tool};
+use soulbot_data::{BlockState, GameData};
 use soulbot_net::out::ClickMode;
 use soulbot_net::{BlockPos, Face};
 use soulbot_path::Options;
@@ -55,7 +55,9 @@ pub fn path_options(world: &World, keep: &[u16], dig: bool, place: bool) -> Opti
     let mut tools: Vec<u16> = world
         .inventory
         .storage_slots()
-        .map(|s| world.inventory.get(s).item)
+        .map(|s| world.inventory.get(s))
+        .filter(|s| crate::wear::usable(s))
+        .map(|s| s.item)
         .filter(|&i| i != 0 && soulbot_data::ItemId(i).tool().is_some())
         .collect();
     tools.sort_unstable();
@@ -144,25 +146,80 @@ pub enum Held {
     Missing,
 }
 
-/// Puts an item matching `pred` into the main hand.
+/// Puts an item matching `pred` into the main hand (precious items at their durability
+/// reserve stay put, see [`crate::wear`]).
 pub fn hold(ctx: &mut Ctx<'_>, pred: impl Fn(u16) -> bool) -> Held {
+    hold_stack(ctx, |s| pred(s.item) && crate::wear::usable(s))
+}
+
+/// Puts an item matching `pred` into the main hand, also a worn precious one (direct
+/// commands).
+pub fn hold_any(ctx: &mut Ctx<'_>, pred: impl Fn(u16) -> bool) -> Held {
+    hold_stack(ctx, |s| pred(s.item))
+}
+
+/// Puts the stack in storage slot `src` into the main hand.
+pub fn hold_slot(ctx: &mut Ctx<'_>, src: usize) -> Held {
     let inv = &ctx.world.inventory;
-    if !inv.main_hand().is_empty() && pred(inv.main_hand().item) {
+    if inv.get(src).is_empty() {
+        return Held::Missing;
+    }
+    if (slot::HOTBAR..slot::HOTBAR + 9).contains(&src) {
+        let h = u8::try_from(src - slot::HOTBAR).unwrap_or(0);
+        if h != inv.selected {
+            ctx.out.act(Action::Select(h));
+        }
+        return Held::Ready;
+    }
+    if !(slot::MAIN..slot::HOTBAR).contains(&src) {
+        return Held::Missing;
+    }
+    swap_to_hotbar(ctx, src)
+}
+
+/// Empties the main hand of a tool that would wear on `state` (an empty hotbar slot or one
+/// with an item that does not wear); `Ready` also when there is no such slot.
+pub fn free_hand(ctx: &mut Ctx<'_>, state: BlockState) -> Held {
+    let inv = &ctx.world.inventory;
+    let wears = |s: &soulbot_net::ItemStack| {
+        !s.is_empty()
+            && soulbot_world::Durability::of(s).is_some()
+            && soulbot_data::ItemId(s.item).tool().is_some()
+    };
+    if state.misc().destroy_speed <= 0.0 || !wears(inv.main_hand()) {
+        return Held::Ready;
+    }
+    if let Some(h) = (0..9u8).find(|&h| !wears(inv.get(slot::HOTBAR + usize::from(h)))) {
+        ctx.out.act(Action::Select(h));
+    }
+    Held::Ready
+}
+
+/// Puts a stack matching `pred` into the main hand.
+fn hold_stack(ctx: &mut Ctx<'_>, pred: impl Fn(&soulbot_net::ItemStack) -> bool) -> Held {
+    let inv = &ctx.world.inventory;
+    if !inv.main_hand().is_empty() && pred(inv.main_hand()) {
         return Held::Ready;
     }
     for h in 0..9u8 {
         let s = inv.get(slot::HOTBAR + usize::from(h));
-        if !s.is_empty() && pred(s.item) {
+        if !s.is_empty() && pred(s) {
             ctx.out.act(Action::Select(h));
             return Held::Ready;
         }
     }
     let Some(src) = (slot::MAIN..slot::HOTBAR).find(|&s| {
         let st = inv.get(s);
-        !st.is_empty() && pred(st.item)
+        !st.is_empty() && pred(st)
     }) else {
         return Held::Missing;
     };
+    swap_to_hotbar(ctx, src)
+}
+
+/// Swaps main-inventory slot `src` into the hotbar and selects it.
+fn swap_to_hotbar(ctx: &mut Ctx<'_>, src: usize) -> Held {
+    let inv = &ctx.world.inventory;
     if ctx.world.menu.is_some() {
         ctx.out.act(Action::CloseMenu);
         return Held::Pending;
@@ -180,27 +237,10 @@ pub fn hold(ctx: &mut Ctx<'_>, pred: impl Fn(u16) -> bool) -> Held {
     Held::Pending
 }
 
-/// The fastest tool the bot carries for `state` (0 = the hand), preferring correct tools.
+/// The tool the bot uses for `state` (0 = the hand): one that makes it drop, the cheapest
+/// by time and wear ([`crate::wear::best_tool_slot`]).
 pub fn best_tool(world: &World, data: &GameData, state: BlockState) -> u16 {
-    let mut best = (u32::MAX, true, 0u16);
-    let mut consider = |item: u16| {
-        let Some(t) = break_ticks(data, item, state) else {
-            return;
-        };
-        let wrong = !is_correct_tool(data, item, state);
-        let key = (t, wrong, item);
-        if (key.1, key.0, key.2) < (best.1, best.0, best.2) {
-            best = key;
-        }
-    };
-    consider(0);
-    for s in world.inventory.storage_slots() {
-        let item = world.inventory.get(s).item;
-        if item != 0 && soulbot_data::ItemId(item).tool().is_some() {
-            consider(item);
-        }
-    }
-    best.2
+    crate::wear::best_tool_slot(world, data, state).map_or(0, |s| world.inventory.get(s).item)
 }
 
 /// Ticks between attacks with `item` in hand (`20 / attack speed`).

@@ -97,20 +97,49 @@ pub fn tool_first(ctx: &Ctx<'_>, pos: BlockPos) -> Option<Next> {
     }
 }
 
-/// Tool tiers from cheap to precious, for choosing which tool to make.
-const TIERS: &[&str] = &[
-    "wooden_",
-    "stone_",
-    "copper_",
-    "iron_",
-    "golden_",
-    "diamond_",
-    "netherite_",
-];
+/// Before breaking `need` more blocks like `state`: the first step towards a spare tool when
+/// the tools the bot carries are about to run out (they have fewer uses left than the job
+/// needs, and few). `None`: enough uses, the block needs no tool, or no spare can be made.
+pub fn spare_first(ctx: &Ctx<'_>, state: BlockState, need: u32) -> Option<Next> {
+    let mut p = Planner {
+        ctx,
+        explore: false,
+        visiting: Vec::new(),
+    };
+    p.spare_tool(state, need, 1)
+}
 
 impl Planner<'_, '_> {
+    /// How many of `item` the bot has (precious tools at their durability reserve do not
+    /// count: they are kept for repair).
     fn have(&self, item: u16) -> u32 {
-        self.ctx.world.inventory.count(item)
+        crate::wear::usable_count(self.ctx.world, item)
+    }
+
+    /// See [`spare_first`].
+    fn spare_tool(&mut self, state: BlockState, need: u32, depth: usize) -> Option<Next> {
+        let data = self.ctx.data;
+        let world = self.ctx.world;
+        if is_correct_tool(data, 0, state) || need == 0 {
+            return None;
+        }
+        let left = crate::wear::uses_left_for(world, data, state);
+        if left == 0 || left >= need || left > crate::wear::SPARE_LEAD {
+            return None;
+        }
+        // The best non-precious tool that can be crafted right now, else the cheapest.
+        let mut tools = self.correct_tools(state);
+        tools.retain(|&(tier, _)| tier < crate::wear::PRECIOUS_TIER);
+        for &(_, id) in tools.iter().rev() {
+            if let Some(s) = self.craft(id, self.have(id) + 1, depth, false) {
+                return Some(Next::Do(s));
+            }
+        }
+        let needed = self.tool_for(state)?;
+        match self.obtain(needed, self.have(needed) + 1, depth) {
+            Next::Do(s) => Some(Next::Do(s)),
+            Next::Have | Next::Impossible(_) => None,
+        }
     }
 
     fn have_any(&self, ing: &Ingredient) -> u32 {
@@ -159,7 +188,7 @@ impl Planner<'_, '_> {
         if let Some(s) = self.smelt(item, count, depth, false) {
             return Next::Do(s);
         }
-        if let Some(n) = self.mine(item, depth) {
+        if let Some(n) = self.mine(item, count, depth) {
             return n;
         }
         if let Some(s) = self.craft(item, count, depth, true) {
@@ -185,7 +214,7 @@ impl Planner<'_, '_> {
             || self.ctx.data.recipes_for(item).next().is_none()
     }
 
-    fn mine(&mut self, item: u16, depth: usize) -> Option<Next> {
+    fn mine(&mut self, item: u16, count: u32, depth: usize) -> Option<Next> {
         let data = self.ctx.data;
         let mut blocks: Vec<u16> = data
             .blocks_dropping(item)
@@ -214,28 +243,32 @@ impl Planner<'_, '_> {
                 Next::Impossible(_) => None,
             };
         }
+        let need = count.saturating_sub(self.have(item));
+        if let Some(spare) = self.spare_tool(state, need, depth + 1) {
+            return Some(spare);
+        }
         Some(Next::Do(Box::new(MineBlock::new(pos))))
     }
 
-    /// The cheapest tool that drops `state` when breaking it.
-    fn tool_for(&self, state: BlockState) -> Option<u16> {
+    /// Tools that drop `state` when breaking it, by tier (cheap first).
+    fn correct_tools(&self, state: BlockState) -> Vec<(usize, u16)> {
         let data = self.ctx.data;
         let mut tools: Vec<(usize, u16)> = soulbot_data::tables::item::ITEMS
             .iter()
             .enumerate()
             .filter_map(|(i, info)| {
                 let id = u16::try_from(i).ok()?;
-                (info.tool != u16::MAX && is_correct_tool(data, id, state)).then(|| {
-                    let tier = TIERS
-                        .iter()
-                        .position(|t| info.name.trim_start_matches("minecraft:").starts_with(t))
-                        .unwrap_or(TIERS.len());
-                    (tier, id)
-                })
+                (info.tool != u16::MAX && is_correct_tool(data, id, state))
+                    .then(|| (crate::wear::tier(id), id))
             })
             .collect();
         tools.sort_unstable();
-        tools.first().map(|(_, id)| *id)
+        tools
+    }
+
+    /// The cheapest tool that drops `state` when breaking it.
+    fn tool_for(&self, state: BlockState) -> Option<u16> {
+        self.correct_tools(state).first().map(|(_, id)| *id)
     }
 
     /// Picks the alternative of an ingredient that is easiest to get.

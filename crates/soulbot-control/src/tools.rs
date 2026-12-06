@@ -97,7 +97,7 @@ pub fn tools() -> Vec<Tool> {
         ),
         tool(
             "inventory",
-            "Inventory slots, item totals and the open menu of a bot.",
+            "Inventory slots (with durability remaining/max and enchantments of damageable items, as the server sent them), item totals and the open menu of a bot.",
             json!({"bot": bot()}),
             &["bot"],
         ),
