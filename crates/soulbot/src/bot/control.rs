@@ -25,6 +25,7 @@ impl Bot {
                 tick: self.tick,
                 out: &mut out,
                 keep: &[],
+                head: self.human.as_ref().and_then(|h| h.shown()),
             };
             self.brain.order(d, &mut ctx)
         };

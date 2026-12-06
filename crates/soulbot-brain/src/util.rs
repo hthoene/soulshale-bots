@@ -118,6 +118,22 @@ pub fn in_reach(eye: [f64; 3], pos: BlockPos, reach: f64) -> bool {
     d <= reach * reach
 }
 
+/// Most ticks a humanlike bot waits for its head to reach the aim before it clicks anyway.
+const AIM_WAIT: u32 = 12;
+/// A humanlike bot clicks when its head points this close (degrees) to the aim.
+pub const AIM_DEGREES: f32 = 6.0;
+
+/// Whether the bot may click now: a humanlike head first turns to the aim (players look,
+/// then click), at most [`AIM_WAIT`] ticks. `waited` counts the ticks of this wait.
+pub fn aim_first(ctx: &Ctx<'_>, deg: f32, waited: &mut u32) -> bool {
+    if ctx.aimed(deg) || *waited >= AIM_WAIT {
+        *waited = 0;
+        return true;
+    }
+    *waited += 1;
+    false
+}
+
 /// Result of trying to hold an item.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Held {

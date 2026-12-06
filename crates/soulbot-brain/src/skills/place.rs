@@ -17,6 +17,7 @@ pub struct Place {
     walk: Option<GoTo>,
     tries: u32,
     wait: u32,
+    aim_wait: u32,
 }
 
 impl Place {
@@ -27,6 +28,7 @@ impl Place {
             walk: None,
             tries: 0,
             wait: 0,
+            aim_wait: 0,
         }
     }
 }
@@ -80,11 +82,14 @@ impl Skill for Place {
         let Some((support, face)) = util::support_for(ctx.world, self.pos) else {
             return Status::Failed(format!("nothing to place {} against", self.pos));
         };
+        ctx.out.look_at(ctx.body, util::face_center(support, face));
+        if !util::aim_first(ctx, util::AIM_DEGREES, &mut self.aim_wait) {
+            return Status::Running;
+        }
         self.tries += 1;
         if self.tries > 5 {
             return Status::Failed("placing did not work".to_owned());
         }
-        ctx.out.look_at(ctx.body, util::face_center(support, face));
         ctx.out.act(Action::UseOn {
             hand: Hand::Main,
             pos: support,

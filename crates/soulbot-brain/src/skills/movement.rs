@@ -173,7 +173,7 @@ impl GoTo {
         } else {
             b.yaw
         };
-        ctx.out.look = Some((yaw, 0.0));
+        ctx.out.steer(yaw);
         ctx.out.controls.forward = if horizontal > 0.15 { 1.0 } else { 0.0 };
         let up = matches!(
             step.kind,

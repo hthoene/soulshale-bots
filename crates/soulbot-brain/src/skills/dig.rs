@@ -23,6 +23,7 @@ pub struct Digger {
     started: bool,
     ticks: u32,
     finished_at: Option<u32>,
+    aim_wait: u32,
 }
 
 impl Digger {
@@ -34,6 +35,7 @@ impl Digger {
             started: false,
             ticks: 0,
             finished_at: None,
+            aim_wait: 0,
         }
     }
 
@@ -75,6 +77,9 @@ impl Digger {
                     Held::Pending => return Status::Running,
                     Held::Missing => {}
                 }
+            }
+            if !util::aim_first(ctx, util::AIM_DEGREES, &mut self.aim_wait) {
+                return Status::Running;
             }
             self.face = util::face_towards(ctx.body.eye(), self.pos);
             ctx.out.act(Action::Dig {

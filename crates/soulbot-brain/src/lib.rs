@@ -113,6 +113,8 @@ pub struct Output {
     pub controls: Controls,
     /// Yaw and pitch to face (applied before moving).
     pub look: Option<(f32, f32)>,
+    /// `look` only steers the walk (no aim): a humanlike head may look a little elsewhere.
+    pub steering: bool,
     pub actions: Vec<Action>,
     /// Notes for the bot's log (plan decisions, failures).
     pub notes: Vec<String>,
@@ -126,6 +128,13 @@ impl Output {
         // instead of snapping to a fixed direction.
         let level = (target[0] - eye[0]).hypot(target[2] - eye[2]);
         self.look = Some((if level < 0.05 { body.yaw } else { yaw }, pitch));
+        self.steering = false;
+    }
+
+    /// Faces `yaw` to walk that way (not an aim).
+    pub fn steer(&mut self, yaw: f32) {
+        self.look = Some((yaw, 0.0));
+        self.steering = true;
     }
 
     pub fn act(&mut self, a: Action) {
@@ -134,6 +143,17 @@ impl Output {
 
     pub fn note(&mut self, n: impl Into<String>) {
         self.notes.push(n.into());
+    }
+}
+
+/// Ticks a humanlike bot rests after a finished step: mostly a short moment, sometimes a
+/// longer look around (still moments of players in the session recordings: median 13
+/// ticks, 90th percentile about 130).
+fn rest_ticks(rng: &mut Rng) -> u64 {
+    if rng.chance(0.15) {
+        30 + rng.below(90)
+    } else {
+        4 + rng.below(16)
     }
 }
 
@@ -150,6 +170,21 @@ pub struct Ctx<'a> {
     /// Items the goal collects: never placed as scaffolding or thrown away (set by the
     /// [`Brain`] from [`Goal::keeps`]).
     pub keep: &'a [u16],
+    /// The rotation others see when the bot is humanlike (the head turns smoothly after
+    /// the body); `None` when it is not.
+    pub head: Option<[f32; 2]>,
+}
+
+impl Ctx<'_> {
+    /// Whether others see the bot look where `out.look` points, within `deg` degrees:
+    /// a humanlike bot aims before it clicks. Always true without a humanlike head.
+    pub fn aimed(&self, deg: f32) -> bool {
+        let (Some(h), Some((yaw, pitch))) = (self.head, self.out.look) else {
+            return true;
+        };
+        let dy = (yaw - h[0] + 180.0).rem_euclid(360.0) - 180.0;
+        dy.hypot(pitch - h[1]) <= deg
+    }
 }
 
 /// How a skill is doing.
@@ -440,6 +475,7 @@ impl Brain {
                 tick: ctx.tick,
                 out: &mut *ctx.out,
                 keep: &keep,
+                head: ctx.head,
             };
             self.decide(&mut inner);
         }
@@ -466,7 +502,8 @@ impl Brain {
             }
             return;
         }
-        if ctx.tick < self.pause_until {
+        // Rests never happen in water (players keep swimming).
+        if ctx.tick < self.pause_until && !ctx.body.in_water {
             return;
         }
         self.check_needs(ctx);
@@ -523,8 +560,8 @@ impl Brain {
                 // Only failures without a success in between end the goal, so long-lived
                 // bots (explore, chat) are not stopped by failures spread over hours.
                 self.failures = 0;
-                if self.humanlike {
-                    self.pause_until = ctx.tick + 3 + ctx.rng.below(12);
+                if self.humanlike && ctx.body.on_ground && !ctx.body.in_water {
+                    self.pause_until = ctx.tick + rest_ticks(ctx.rng);
                 }
             }
             if !std::mem::take(&mut self.recovering) {

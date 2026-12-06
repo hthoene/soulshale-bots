@@ -640,6 +640,7 @@ impl Bot {
                 tick: self.tick,
                 out: &mut out,
                 keep: &[],
+                head: self.human.as_ref().and_then(|h| h.shown()),
             };
             self.brain.tick(&mut ctx);
         }
@@ -647,7 +648,13 @@ impl Bot {
             Some(h) => h.shape(&mut out, &self.body, &self.world, self.tick),
             None => false,
         };
-        let look = self.look_override.take().or(out.look);
+        let forced = self.look_override.take();
+        let look = forced.or(out.look);
+        let look_kind = match (forced, out.look) {
+            (None, None) => human::Look::Free,
+            (None, Some(_)) if out.steering => human::Look::Steer,
+            _ => human::Look::Aim,
+        };
         if let Some(look) = look {
             self.body.yaw = look.0;
             self.body.pitch = look.1;
@@ -665,7 +672,6 @@ impl Bot {
             self.body.pos,
             &mut self.world.attack_sounds,
         );
-        self.send_input(&out)?;
         if !self.world.player.dead {
             let data = Arc::clone(&self.shared.data);
             self.body.tick(&out.controls, &self.world, &data);
@@ -681,8 +687,10 @@ impl Bot {
             }
             let c = &out.controls;
             let moving = c.forward != 0.0 || c.strafe != 0.0;
-            h.rotation(look.is_some(), moving, &self.body, &self.world, self.tick);
+            h.rotation(look_kind, moving, &self.body, &self.world, self.tick);
         }
+        // After the head turned: the keys match where others see it look.
+        self.send_input(&out)?;
         self.send_position()?;
         self.conn
             .queue_body(&soulbot_net::out::client_tick_end().0)?;
@@ -829,6 +837,7 @@ impl Bot {
             tick: self.tick,
             out: &mut out,
             keep: &[],
+            head: self.human.as_ref().and_then(|h| h.shown()),
         };
         self.brain.set_goal(goal, &mut ctx);
         if let Some(f) = self.progress.as_mut() {

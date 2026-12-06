@@ -122,10 +122,14 @@ checked after every tick.
 ### Humanlike
 
 A layer between the brain and the packets (`bot/human.rs`) changes how a bot looks to players:
-a separately shown head rotation that eases towards the brain's look, the walking direction or
-a glance target; swings while digging; jumps on straight sprints; sneaking when placing at an
-edge; delayed chat. Physics always uses the brain's yaw. The layer has its own seeded `Rng`,
-so turning it on or off does not change the brain's random choices; compare runs keep it off.
+a separately shown head rotation that turns with a minimum-jerk profile (quick for aims,
+relaxed otherwise) towards the brain's look, the walking direction (with a pitch of the moment
+and short glances aside) or a glance target; movement keys sent relative to that head; swings
+while digging; jumps on straight sprints; sneaking when placing at an edge; delayed chat.
+Physics always uses the brain's yaw. The brain sees the head in `Ctx::head` and waits (a few
+ticks at most) until it is on the aim before digging, placing or hitting, and rests between
+steps. Its parameters are aggregate statistics of real players in survival from session
+recordings. The layer has its own seeded `Rng`; compare runs keep it off.
 
 ### Ticks and determinism
 
