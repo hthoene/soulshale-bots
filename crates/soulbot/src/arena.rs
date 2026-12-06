@@ -12,6 +12,7 @@ use soulbot_control::Backend;
 
 use crate::fleet::Fleet;
 
+mod cases;
 mod night;
 
 /// Height of the arena floor.
@@ -63,39 +64,6 @@ pub const GEAR: &[(&str, &[&str])] = &[
     ),
 ];
 
-/// The mob scenarios: name and the summons (entity, offset x, offset z, NBT).
-/// A summon: entity, offset x, offset z, NBT.
-pub type Summon = (&'static str, i32, i32, &'static str);
-
-pub const MOBS: &[(&str, &[Summon])] = &[
-    ("zombie", &[("zombie", 0, 8, "")]),
-    ("skeleton", &[("skeleton", 0, 8, BOW)]),
-    ("spider", &[("spider", 0, 8, "")]),
-    ("creeper", &[("creeper", 0, 8, "")]),
-    ("enderman", &[("enderman", 0, 8, "")]),
-    ("drowned", &[("drowned", 0, 8, "")]),
-    ("witch", &[("witch", 0, 8, "")]),
-    ("pillager", &[("pillager", 0, 8, CROSSBOW)]),
-    ("slime", &[("slime", 0, 8, "Size:1")]),
-    // Over the void beyond the platform's edge, out of reach on foot.
-    ("blaze", &[("blaze", 0, 9, "")]),
-    (
-        "group",
-        &[
-            ("zombie", -6, 7, ""),
-            ("zombie", 6, 7, ""),
-            ("zombie", 0, -9, ""),
-            ("skeleton", 9, -6, BOW),
-            ("skeleton", -9, -6, BOW),
-            ("spider", -9, 0, ""),
-            ("creeper", 9, 2, ""),
-        ],
-    ),
-];
-
-const BOW: &str = "equipment:{mainhand:{id:\"minecraft:bow\",count:1}}";
-const CROSSBOW: &str = "equipment:{mainhand:{id:\"minecraft:crossbow\",count:1}}";
-
 /// How a run ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum End {
@@ -114,6 +82,8 @@ struct Run {
     end: End,
     ticks: u64,
     damage: f64,
+    /// The mobs of the run (a random mix differs per seed).
+    mobs: Vec<String>,
     /// The server's judgement of the bot's hits (the status `hits`).
     hits: Value,
 }
@@ -128,6 +98,7 @@ impl Run {
             "end": format!("{:?}", self.end).to_lowercase(),
             "ticks": self.ticks,
             "damage": self.damage,
+            "mobs": self.mobs,
             "hits": self.hits,
         })
     }
@@ -141,8 +112,10 @@ pub async fn run(fleet: &Arc<Fleet>, spec: &ArenaSpec) -> Result<Value, String> 
         }
     }
     for m in &spec.mobs {
-        if !MOBS.iter().any(|(n, _)| n == m) {
-            return Err(format!("unknown mob scenario {m}"));
+        if cases::summons(m, spec.seed).is_none() {
+            return Err(format!(
+                "unknown mob scenario {m} (group, random, a hostile mob or a mix like 2zombie+skeleton)"
+            ));
         }
     }
     // The bot's log (notes, deaths, chat) goes to stderr, for looking into a fight.
@@ -174,6 +147,11 @@ pub async fn run(fleet: &Arc<Fleet>, spec: &ArenaSpec) -> Result<Value, String> 
                     end: r.0,
                     ticks: r.1,
                     damage: r.2,
+                    mobs: cases::summons(mob, seed)
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|s| s.kind)
+                        .collect(),
                     hits: r.3,
                 };
                 println!("{}", r.json());
@@ -194,10 +172,10 @@ async fn one(
     center: &mut Option<(i32, i32)>,
 ) -> Result<(End, u64, f64, Value), String> {
     let bot = spec.name.as_str();
-    let goal = if mob == "group" {
-        json!({"type": "idle"})
-    } else {
-        json!({"type": "kill", "entity": mob, "count": 1})
+    let summons = cases::summons(mob, seed).unwrap_or_default();
+    let goal = match summons.as_slice() {
+        [one] => json!({"type": "kill", "entity": one.kind, "count": 1}),
+        _ => json!({"type": "idle"}),
     };
     let mut params = json!({"name": bot, "seed": seed, "goal": {"type": "idle"}});
     if let Some(r) = &spec.reflexes {
@@ -219,11 +197,11 @@ async fn one(
             };
             (c(0), c(2))
         });
-        setup(fleet, bot, gear, mob, cx, cz).await?;
+        setup(fleet, bot, gear, &summons, cx, cz).await?;
         fleet
             .call("set_goal", json!({"bot": bot, "goal": goal}))
             .await?;
-        let (end, ticks, damage) = watch(fleet, bot, mob, spec.timeout).await?;
+        let (end, ticks, damage) = watch(fleet, bot, &summons, spec.timeout).await?;
         let status = fleet.call("status", json!({"bot": bot})).await?;
         let hits = status.get("hits").cloned().unwrap_or(Value::Null);
         Ok((end, ticks, damage, hits))
@@ -295,7 +273,7 @@ async fn setup(
     fleet: &Arc<Fleet>,
     bot: &str,
     gear: &str,
-    mob: &str,
+    summons: &[cases::Summon],
     cx: i32,
     cz: i32,
 ) -> Result<(), String> {
@@ -331,8 +309,8 @@ async fn setup(
         "effect give @s instant_health 1 10 true".to_owned(),
         "effect give @s saturation 1 20 true".to_owned(),
     ];
-    if mob == "blaze" {
-        // The far part of the floor is void (the blaze hovers there), and a short wall
+    if cases::needs_void(summons) {
+        // The far part of the floor is void (the flyer hovers there), and a short wall
         // stands near the bot (cover).
         cmds.insert(
             8,
@@ -368,11 +346,7 @@ async fn setup(
         command(fleet, bot, c).await?;
     }
     ticks(fleet, bot, 40).await?;
-    let summons = MOBS
-        .iter()
-        .find(|(n, _)| *n == mob)
-        .map_or(&[][..], |m| m.1);
-    for (kind, dx, dz, nbt) in summons {
+    for cases::Summon { kind, dx, dz, nbt } in summons {
         // Any NBT skips the random spawn equipment, so every run meets the same mob.
         let nbt = if nbt.is_empty() {
             "PersistenceRequired:1b".to_owned()
@@ -398,14 +372,10 @@ async fn setup(
 async fn watch(
     fleet: &Arc<Fleet>,
     bot: &str,
-    mob: &str,
+    summons: &[cases::Summon],
     timeout: u64,
 ) -> Result<(End, u64, f64), String> {
-    let kinds: Vec<&str> = MOBS
-        .iter()
-        .find(|(n, _)| *n == mob)
-        .map(|m| m.1.iter().map(|s| s.0).collect())
-        .unwrap_or_default();
+    let kinds: Vec<&str> = summons.iter().map(|s| s.kind.as_str()).collect();
     let mut damage = 0.0;
     let mut last: Option<f64> = None;
     let mut elapsed = 0;

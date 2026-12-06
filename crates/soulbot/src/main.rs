@@ -153,8 +153,10 @@ enum Cmd {
         /// Gear tiers: none, stone, iron.
         #[arg(long, value_delimiter = ',', default_value = "none,stone,iron")]
         gear: Vec<String>,
-        /// Mob scenarios: zombie, skeleton, spider, creeper, enderman, drowned, witch,
-        /// pillager, slime, blaze, group.
+        /// Mob scenarios: any common hostile mob (zombie, husk, drowned, skeleton, stray,
+        /// spider, cave_spider, creeper, witch, pillager, vindicator, slime, enderman, blaze,
+        /// magma_cube, wither_skeleton, piglin_brute, hoglin, ghast), a mix around the bot
+        /// (`zombie+skeleton`, `3zombie`), `group` or `random` (2–4 kinds per seed).
         #[arg(
             long,
             value_delimiter = ',',
