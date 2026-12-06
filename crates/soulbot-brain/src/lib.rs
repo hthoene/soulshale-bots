@@ -1,0 +1,356 @@
+//! What a bot wants and how it gets there, decided tick by tick.
+//!
+//! - A [`Goal`] is the long-term aim (`obtain 1 iron_ingot`, `follow Steve`, `farm`). Each time
+//!   the running skill ends, the goal picks the next [`Skill`] from the current world state
+//!   (reactive planning: a failed or interrupted step is simply planned again).
+//! - A [`Skill`] is one concrete activity (`go to`, `dig`, `craft`, `smelt`, `fight`, …): a small
+//!   state machine that reads the world through [`Ctx`] and writes controls and [`Action`]s into
+//!   [`Output`] each tick.
+//! - Reflexes ([`reflex`]) pre-empt the goal: respawn, escape lava, flee creepers, fight or
+//!   flee mobs, eat, sleep at night, light dark tunnels, pick up drops.
+//!
+//! Skills and goals are trait objects, so new ones plug in without touching the runtime; goals
+//! are created from JSON specs through a [`GoalRegistry`]. All randomness comes from the bot's
+//! seeded [`Rng`]; nothing reads the wall clock.
+
+pub mod goals;
+pub mod planner;
+pub mod reflex;
+pub mod skills;
+pub mod util;
+
+use std::fmt::Debug;
+
+use soulbot_data::GameData;
+use soulbot_net::out::{ClickMode, DigAction, Hand};
+use soulbot_net::{BlockPos, Face};
+use soulbot_physics::{Body, Controls};
+use soulbot_trace::Rng;
+use soulbot_world::World;
+
+pub use goals::{GoalRegistry, GoalSpec};
+
+/// Something the bot does this tick besides moving.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Action {
+    Dig {
+        action: DigAction,
+        pos: BlockPos,
+        face: Face,
+    },
+    /// Right-click a block face (`cursor`: hit point inside the block).
+    UseOn {
+        hand: Hand,
+        pos: BlockPos,
+        face: Face,
+        cursor: [f32; 3],
+    },
+    UseItem(Hand),
+    ReleaseUse,
+    /// Select hotbar slot 0..=8.
+    Select(u8),
+    /// A click in the open menu (or the inventory when none is open).
+    Click {
+        slot: i16,
+        button: i8,
+        mode: ClickMode,
+    },
+    CloseMenu,
+    Attack(i32),
+    Interact {
+        entity: i32,
+        hand: Hand,
+    },
+    Chat(String),
+    Command(String),
+    Respawn,
+    MenuButton(i32),
+    SelectTrade(i32),
+    Rename(String),
+    SwapOffhand,
+    /// Drop the whole stack in the main hand.
+    DropStack,
+    /// Ask for tab completions of a command line.
+    Suggest(String),
+}
+
+impl Action {
+    /// Short text for the action log and records.
+    pub fn describe(&self) -> String {
+        match self {
+            Action::Dig { action, pos, .. } => format!("dig {action:?} {pos}"),
+            Action::UseOn { pos, face, .. } => format!("use_on {pos} {face:?}"),
+            Action::UseItem(h) => format!("use {h:?}"),
+            Action::ReleaseUse => "release".to_owned(),
+            Action::Select(s) => format!("select {s}"),
+            Action::Click { slot, button, mode } => format!("click {slot} {button} {mode:?}"),
+            Action::CloseMenu => "close".to_owned(),
+            Action::Attack(e) => format!("attack {e}"),
+            Action::Interact { entity, .. } => format!("interact {entity}"),
+            Action::Chat(m) => format!("chat {m}"),
+            Action::Command(c) => format!("command {c}"),
+            Action::Respawn => "respawn".to_owned(),
+            Action::MenuButton(b) => format!("button {b}"),
+            Action::SelectTrade(i) => format!("trade {i}"),
+            Action::Rename(n) => format!("rename {n}"),
+            Action::SwapOffhand => "swap_offhand".to_owned(),
+            Action::DropStack => "drop".to_owned(),
+            Action::Suggest(t) => format!("suggest {t}"),
+        }
+    }
+}
+
+/// What the brain decided for one tick.
+#[derive(Debug, Clone, Default)]
+pub struct Output {
+    pub controls: Controls,
+    /// Yaw and pitch to face (applied before moving).
+    pub look: Option<(f32, f32)>,
+    pub actions: Vec<Action>,
+    /// Notes for the bot's log (plan decisions, failures).
+    pub notes: Vec<String>,
+}
+
+impl Output {
+    pub fn look_at(&mut self, body: &Body, target: [f64; 3]) {
+        self.look = Some(soulbot_physics::look_angles(body.eye(), target));
+    }
+
+    pub fn act(&mut self, a: Action) {
+        self.actions.push(a);
+    }
+
+    pub fn note(&mut self, n: impl Into<String>) {
+        self.notes.push(n.into());
+    }
+}
+
+/// What a skill or goal may read and write during a tick.
+#[derive(Debug)]
+pub struct Ctx<'a> {
+    pub world: &'a World,
+    pub body: &'a Body,
+    pub data: &'a GameData,
+    pub rng: &'a mut Rng,
+    /// Ticks since the bot spawned.
+    pub tick: u64,
+    pub out: &'a mut Output,
+}
+
+/// How a skill is doing.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Status {
+    Running,
+    Done,
+    Failed(String),
+}
+
+/// One concrete activity, ticked until it is done or fails.
+pub trait Skill: Debug + Send {
+    /// Name for status and records (`dig 1 2 3`, `craft wooden_pickaxe`).
+    fn name(&self) -> String;
+    fn tick(&mut self, ctx: &mut Ctx<'_>) -> Status;
+    /// Called when the skill is interrupted: release what it holds (digging, menus, items).
+    fn cancel(&mut self, _ctx: &mut Ctx<'_>) {}
+}
+
+/// What a goal wants next.
+#[derive(Debug)]
+pub enum Plan {
+    Skill(Box<dyn Skill>),
+    Done,
+    Failed(String),
+    /// Nothing to do this tick (waiting for something).
+    Wait,
+}
+
+/// A long-term aim that hands out skills.
+pub trait Goal: Debug + Send {
+    fn name(&self) -> String;
+    /// The next skill, given the current state. Called whenever no skill is running.
+    fn next(&mut self, ctx: &mut Ctx<'_>) -> Plan;
+    /// The last skill ended with `status` (goals may count failures).
+    fn finished(&mut self, _skill: &str, _status: &Status) {}
+    /// Checked every tick: true cancels the running skill and asks [`Goal::next`] again
+    /// (chat commands).
+    fn interrupt(&mut self, _ctx: &mut Ctx<'_>) -> bool {
+        false
+    }
+}
+
+/// State of the goal as a whole.
+#[derive(Debug, Clone, PartialEq)]
+pub enum GoalState {
+    Active,
+    Done { tick: u64 },
+    Failed { tick: u64, reason: String },
+}
+
+/// The decision maker of one bot.
+#[derive(Debug)]
+pub struct Brain {
+    goal: Box<dyn Goal>,
+    skill: Option<Box<dyn Skill>>,
+    reflex: Option<(reflex::Kind, Box<dyn Skill>)>,
+    pub state: GoalState,
+    pub reflexes_enabled: bool,
+    pub reflexes: reflex::Reflexes,
+    failures: u32,
+    started: u64,
+}
+
+impl Brain {
+    pub fn new(goal: Box<dyn Goal>) -> Self {
+        Self {
+            goal,
+            skill: None,
+            reflex: None,
+            state: GoalState::Active,
+            reflexes_enabled: true,
+            reflexes: reflex::Reflexes::default(),
+            failures: 0,
+            started: 0,
+        }
+    }
+
+    /// Replaces the goal; the running skill is cancelled.
+    pub fn set_goal(&mut self, goal: Box<dyn Goal>, ctx: &mut Ctx<'_>) {
+        if let Some(mut s) = self.skill.take() {
+            s.cancel(ctx);
+        }
+        self.goal = goal;
+        self.state = GoalState::Active;
+        self.failures = 0;
+        self.started = ctx.tick;
+        ctx.out.note(format!("goal: {}", self.goal.name()));
+    }
+
+    pub fn goal_name(&self) -> String {
+        self.goal.name()
+    }
+
+    /// The running skill (reflex first).
+    pub fn activity(&self) -> String {
+        if let Some((_, r)) = &self.reflex {
+            return r.name();
+        }
+        self.skill
+            .as_ref()
+            .map_or_else(|| "idle".to_owned(), |s| s.name())
+    }
+
+    pub fn tick(&mut self, ctx: &mut Ctx<'_>) {
+        if self.reflexes_enabled && self.run_reflexes(ctx) {
+            return;
+        }
+        if self.goal.interrupt(ctx) {
+            if let Some(mut s) = self.skill.take() {
+                s.cancel(ctx);
+            }
+            self.state = GoalState::Active;
+            self.failures = 0;
+        }
+        if !matches!(self.state, GoalState::Active) {
+            return;
+        }
+        if self.skill.is_none() {
+            match self.goal.next(ctx) {
+                Plan::Skill(s) => {
+                    ctx.out.note(format!("start {}", s.name()));
+                    self.skill = Some(s);
+                }
+                Plan::Done => {
+                    ctx.out.note(format!("goal done: {}", self.goal.name()));
+                    self.state = GoalState::Done { tick: ctx.tick };
+                    return;
+                }
+                Plan::Failed(reason) => {
+                    ctx.out.note(format!("goal failed: {reason}"));
+                    self.state = GoalState::Failed {
+                        tick: ctx.tick,
+                        reason,
+                    };
+                    return;
+                }
+                Plan::Wait => return,
+            }
+        }
+        let Some(skill) = self.skill.as_mut() else {
+            return;
+        };
+        let status = skill.tick(ctx);
+        if status != Status::Running {
+            let name = skill.name();
+            if let Status::Failed(why) = &status {
+                ctx.out.note(format!("{name} failed: {why}"));
+                self.failures += 1;
+            }
+            self.goal.finished(&name, &status);
+            self.skill = None;
+            if self.failures > 40 {
+                self.state = GoalState::Failed {
+                    tick: ctx.tick,
+                    reason: "too many failed steps".to_owned(),
+                };
+            }
+        }
+    }
+
+    /// Runs the most urgent reflex; true when one ran this tick.
+    fn run_reflexes(&mut self, ctx: &mut Ctx<'_>) -> bool {
+        let want = self
+            .reflexes
+            .wanted(ctx, self.reflex.as_ref().map(|(k, _)| *k));
+        match (&mut self.reflex, want) {
+            (Some((kind, _)), Some(w)) if *kind == w.kind() => {}
+            (current, Some(w)) => {
+                if let Some((_, mut old)) = current.take() {
+                    old.cancel(ctx);
+                }
+                if let Some(mut s) = self.skill.take() {
+                    s.cancel(ctx);
+                }
+                ctx.out.note(format!("reflex {:?}", w.kind()));
+                self.reflex = Some((w.kind(), w.into_skill()));
+            }
+            (current, None) => {
+                if let Some((_, mut old)) = current.take() {
+                    old.cancel(ctx);
+                }
+                return false;
+            }
+        }
+        let Some((kind, skill)) = self.reflex.as_mut() else {
+            return false;
+        };
+        let kind = *kind;
+        match skill.tick(ctx) {
+            Status::Running => {}
+            Status::Done => {
+                self.reflex = None;
+                // One-off reflexes rest a while after they ran.
+                let rest = match kind {
+                    reflex::Kind::Collect | reflex::Kind::Torch => 100,
+                    reflex::Kind::Sleep => 600,
+                    _ => 0,
+                };
+                self.reflexes.cool_down(kind, ctx.tick + rest);
+            }
+            Status::Failed(why) => {
+                ctx.out.note(format!("reflex {kind:?} failed: {why}"));
+                self.reflex = None;
+                // A night the bed refused stays refused for a while.
+                let rest = if kind == reflex::Kind::Sleep {
+                    1200
+                } else {
+                    200
+                };
+                self.reflexes.cool_down(kind, ctx.tick + rest);
+            }
+        }
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests;

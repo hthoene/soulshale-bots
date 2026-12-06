@@ -1,0 +1,107 @@
+use std::sync::Arc;
+
+use serde_json::json;
+use soulbot_data::GameData;
+use soulbot_net::{ItemStack, Session};
+use soulbot_physics::Body;
+use soulbot_trace::Rng;
+use soulbot_world::{SectionPool, World, slot};
+
+use crate::goals::parse_spec;
+use crate::planner::{Next, next_step};
+use crate::{Ctx, GoalRegistry, Output};
+
+fn item(name: &str) -> u16 {
+    soulbot_data::item(name).unwrap()
+}
+
+fn world_with(items: &[(&str, i32)]) -> World {
+    let data = GameData::load().unwrap();
+    let mut w = World::new(data, SectionPool::new(), Session::default());
+    for (i, (name, count)) in items.iter().enumerate() {
+        w.inventory
+            .set(slot::HOTBAR + i, ItemStack::new(item(name), *count));
+    }
+    w
+}
+
+fn plan(world: &World, want: &str, count: u32) -> Next {
+    let body = Body::default();
+    let mut rng = Rng::new(1);
+    let mut out = Output::default();
+    let data = Arc::clone(&world.data);
+    let ctx = Ctx {
+        world,
+        body: &body,
+        data: &data,
+        rng: &mut rng,
+        tick: 1,
+        out: &mut out,
+    };
+    next_step(&ctx, item(want), count)
+}
+
+#[test]
+fn short_specs_parse() {
+    assert_eq!(
+        parse_spec("obtain:iron_ingot:3").unwrap(),
+        json!({"type": "obtain", "item": "iron_ingot", "count": 3})
+    );
+    assert_eq!(
+        parse_spec("goto:10,64,-5").unwrap(),
+        json!({"type": "goto", "x": 10, "y": 64, "z": -5})
+    );
+    assert_eq!(parse_spec("follow:Alex").unwrap()["player"], "Alex");
+    assert_eq!(parse_spec(r#"{"type":"idle"}"#).unwrap()["type"], "idle");
+}
+
+#[test]
+fn registry_builds_goals_and_rejects_bad_specs() {
+    let r = GoalRegistry::default();
+    for spec in [
+        "idle",
+        "obtain:bread:2",
+        "mine:oak_log:4",
+        "kill:zombie:1",
+        "follow:Alex",
+        "goto:1,2,3",
+        "build:wall:cobblestone:3",
+        "fish:2",
+        "chat",
+        "explore",
+    ] {
+        r.create(&parse_spec(spec).unwrap()).unwrap();
+    }
+    assert!(
+        r.create(&json!({"type": "obtain", "item": "no_such_item"}))
+            .is_err()
+    );
+    assert!(r.create(&json!({"type": "no_such_goal"})).is_err());
+    let seq = json!({"type": "sequence", "goals": [{"type": "idle"}, {"type": "obtain", "item": "stick"}]});
+    assert!(r.create(&seq).unwrap().name().starts_with("sequence"));
+}
+
+#[test]
+fn planner_has_what_is_in_the_inventory() {
+    let w = world_with(&[("stick", 4)]);
+    assert!(matches!(plan(&w, "stick", 4), Next::Have));
+}
+
+#[test]
+fn planner_crafts_from_the_inventory() {
+    let w = world_with(&[("oak_log", 1)]);
+    match plan(&w, "oak_planks", 4) {
+        Next::Do(s) => assert!(s.name().contains("craft oak_planks"), "{}", s.name()),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn planner_explores_when_nothing_is_known() {
+    // An empty world: logs are needed for planks and none is in sight.
+    let w = world_with(&[]);
+    match plan(&w, "crafting_table", 1) {
+        Next::Do(s) => assert_eq!(s.name(), "explore"),
+        other => panic!("{other:?}"),
+    }
+}
