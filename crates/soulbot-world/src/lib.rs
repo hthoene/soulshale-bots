@@ -61,6 +61,8 @@ pub struct Player {
     pub pose: i32,
     /// Set by the server's `player_position` until the bot confirmed it.
     pub spawned: bool,
+    /// The entity that last hurt the player (-1: none, e.g. a fall) and the tick.
+    pub attacker: Option<(i32, u64)>,
 }
 
 /// Everything a bot knows.
@@ -332,6 +334,10 @@ impl World {
                         pose: 0,
                         health: None,
                         hurt_tick: 0,
+                        using_item: false,
+                        using_since: 0,
+                        aggressive: false,
+                        swell: 0,
                     },
                 );
             }
@@ -364,6 +370,9 @@ impl World {
                 item,
                 pose,
                 health,
+                living_flags,
+                mob_flags,
+                int16,
             } => {
                 if let Some(p) = pose
                     && *id == self.player.entity_id
@@ -380,11 +389,33 @@ impl World {
                     if health.is_some() && e.is_living() {
                         e.health = *health;
                     }
+                    if let Some(f) = living_flags {
+                        let using = f & 1 != 0;
+                        if using && !e.using_item {
+                            e.using_since = self.tick;
+                        }
+                        e.using_item = using;
+                    }
+                    if let Some(f) = mob_flags
+                        && !e.is_player()
+                    {
+                        e.aggressive = f & 4 != 0;
+                    }
+                    if let Some(v) = int16
+                        && e.name() == "creeper"
+                    {
+                        e.swell = *v;
+                    }
                 }
             }
             Event::Sound { pos } => self.last_sound = Some((*pos, self.tick)),
-            Event::Damage { entity, .. } => {
-                if let Some(e) = self.entities.get_mut(entity) {
+            Event::Damage {
+                entity,
+                source_cause,
+            } => {
+                if *entity == self.player.entity_id {
+                    self.player.attacker = Some((*source_cause, self.tick));
+                } else if let Some(e) = self.entities.get_mut(entity) {
                     e.hurt_tick = self.tick;
                 }
             }

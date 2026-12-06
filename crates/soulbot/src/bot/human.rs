@@ -245,7 +245,10 @@ impl Human {
             });
         }
         let mob = world
-            .nearby_entities(6.0, |e| e.is_living() && !e.is_player())
+            // Never an enderman: looking at one makes it attack.
+            .nearby_entities(6.0, |e| {
+                e.is_living() && !e.is_player() && e.name() != "enderman"
+            })
             .first()
             .map(|e| e.id);
         if let Some(id) = mob

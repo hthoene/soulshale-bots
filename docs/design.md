@@ -30,7 +30,7 @@ flowchart LR
 | `soulbot-trace` | Determinism: the seeded RNG, per-tick records (JSON lines), comparison of two records. | – |
 | `soulbot-brain` | Goals, skills, reflexes and the planner. | all above |
 | `soulbot-control` | Transports for the control API: JSON lines over TCP, HTTP, MCP (stdio and streamable HTTP). Knows nothing about bots: it calls a `Backend`. | – |
-| `soulbot` | The bot runtime (tick clock, events → model, brain output → packets), the fleet (the `Backend`), compare mode and the command line. | all |
+| `soulbot` | The bot runtime (tick clock, events → model, brain output → packets), the fleet (the `Backend`), compare mode, the arena fight test and the command line. | all |
 
 ## The interfaces
 
@@ -64,10 +64,10 @@ The runtime turns the output into packets the way the Vanilla client does: actio
 only when something changed (`LocalPlayer.sendPosition`), and `client_tick_end`.
 
 Implemented skills: `GoTo` (path following with digging and placing, replanning when stuck),
-`Follow`, `Explore` (surface wandering and strip mining), `Flee`, `Dig`, `MineBlock`,
+`Follow`, `Explore` (surface wandering and strip mining), `Retreat`, `Dig`, `MineBlock`,
 `CollectDrops`, `Place`, `PlaceNearby`, `Craft` (2×2 and 3×3 grids), `Smelt` (furnace, blast
-furnace, smoker, campfire recipes; fuel by burn time), `ChestTransfer`, `Eat`, `Fight` (melee
-with attack cooldown, bow, shield), `Sleep`, `Respawn`, `Wait`, `Approach`, `Trade`, `Farm`,
+furnace, smoker, campfire recipes; fuel by burn time), `ChestTransfer`, `Eat`, `Fight` (see the
+README's *Combat*; the decisions that need only numbers are in `skills/combat/tactics.rs`), `Sleep`, `Respawn`, `Wait`, `Approach`, `Trade`, `Farm`,
 `Breed`, `Fish`, `Enchant`, `UsePortal`.
 
 ### Goals

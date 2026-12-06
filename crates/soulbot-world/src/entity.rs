@@ -18,6 +18,14 @@ pub struct Entity {
     pub health: Option<f32>,
     /// Tick of the last time it was hurt (damage event), for fight decisions.
     pub hurt_tick: u64,
+    /// Using an item (drawing a bow, charging a crossbow, drinking, blocking) since
+    /// `using_since`.
+    pub using_item: bool,
+    pub using_since: u64,
+    /// A mob that attacks (its target may be someone else).
+    pub aggressive: bool,
+    /// A creeper's fuse: 1 swelling, -1 calming down.
+    pub swell: i32,
 }
 
 impl Entity {

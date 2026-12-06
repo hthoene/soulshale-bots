@@ -135,13 +135,19 @@ pub enum Event {
         id: i32,
         velocity: [f64; 3],
     },
-    /// `set_entity_data`: the item of an item entity, the pose (sleeping, …) and the health
-    /// of a living entity, when the packet carries them.
+    /// `set_entity_data`: the item of an item entity, the pose (sleeping, …), the health and
+    /// flags of a living entity and a creeper's fuse direction, when the packet carries them.
     EntityData {
         id: i32,
         item: Option<ItemStack>,
         pose: Option<i32>,
         health: Option<f32>,
+        /// `LivingEntity.DATA_LIVING_ENTITY_FLAGS` (1: using an item).
+        living_flags: Option<u8>,
+        /// `Mob.DATA_MOB_FLAGS_ID` (4: aggressive); also other entities' byte at index 15.
+        mob_flags: Option<u8>,
+        /// The int at index 16: `Creeper.DATA_SWELL_DIR` for creepers.
+        int16: Option<i32>,
     },
     /// A sound at a position.
     Sound {
@@ -575,21 +581,43 @@ fn section_blocks(r: &mut Reader<'_>) -> Result<Event> {
 
 /// `LivingEntity.DATA_HEALTH_ID`.
 const HEALTH_INDEX: u8 = 9;
+/// `LivingEntity.DATA_LIVING_ENTITY_FLAGS`.
+const LIVING_FLAGS_INDEX: u8 = 8;
+/// `Mob.DATA_MOB_FLAGS_ID`.
+const MOB_FLAGS_INDEX: u8 = 15;
+/// `Creeper.DATA_SWELL_DIR`.
+const SWELL_INDEX: u8 = 16;
 
-/// Entity data: the item of item entities, the pose and the health (index 9 as a float; the
-/// world model keeps it for living entities only). Decoding stops at the first value of a
-/// type it does not know; what was read before is kept.
+/// Entity data: the item of item entities, the pose, the health (index 9 as a float; the
+/// world model keeps it for living entities only), the living and mob flags and the int at
+/// index 16. Decoding stops at the first value of a type it does not know; what was read
+/// before is kept.
 fn entity_data(r: &mut Reader<'_>) -> Result<Option<Event>> {
     let id = r.varint()?;
     let (mut item, mut pose, mut health) = (None, None, None);
+    let (mut living_flags, mut mob_flags, mut int16) = (None, None, None);
     loop {
         let index = r.u8()?;
         if index == 0xFF {
             break;
         }
         match r.varint()? {
-            0 | 8 => r.skip(1)?,
-            1 | 12 | 14 | 19 => {
+            0 => {
+                let v = r.u8()?;
+                match index {
+                    LIVING_FLAGS_INDEX => living_flags = Some(v),
+                    MOB_FLAGS_INDEX => mob_flags = Some(v),
+                    _ => {}
+                }
+            }
+            8 => r.skip(1)?,
+            1 => {
+                let v = r.varint()?;
+                if index == SWELL_INDEX {
+                    int16 = Some(v);
+                }
+            }
+            12 | 14 | 19 => {
                 r.varint()?;
             }
             2 => {
@@ -606,7 +634,8 @@ fn entity_data(r: &mut Reader<'_>) -> Result<Option<Event>> {
             _ => break,
         }
     }
-    if item.is_none() && pose.is_none() && health.is_none() {
+    let flags = living_flags.is_some() || mob_flags.is_some() || int16.is_some();
+    if item.is_none() && pose.is_none() && health.is_none() && !flags {
         return Ok(None);
     }
     Ok(Some(Event::EntityData {
@@ -614,6 +643,9 @@ fn entity_data(r: &mut Reader<'_>) -> Result<Option<Event>> {
         item,
         pose,
         health,
+        living_flags,
+        mob_flags,
+        int16,
     }))
 }
 
