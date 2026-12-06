@@ -62,9 +62,9 @@ spawn (`--reflexes`, `reflexes` of `spawn_bot`) and while the bot runs (`set_ref
 | `respawn` | Respawns after death. |
 | `lava` | Gets out of lava. |
 | `air` | Swims up for air. |
-| `creeper` | Keeps away from creepers. |
-| `flee` | Flees from hostile mobs when low on health. |
-| `fight` | Fights hostile mobs (sword or axe, bow at range, shield while the weapon cools down). |
+| `creeper` | Runs from hissing creepers (and from any creeper when it will not fight it). |
+| `flee` | Runs from mobs it can outrun when low on health, until healed; fights back when cornered. |
+| `fight` | Fights hostile mobs, angry neutral ones and whatever hurt it (see [Combat](#combat)). |
 | `eat` | Eats when hungry. |
 | `sleep` | Sleeps at night when a bed is near. |
 | `torch` | Places torches in dark tunnels. |
@@ -98,6 +98,7 @@ soulbot ctl      logs                       # stream chat, goal changes and note
 soulbot ctl      break_block bot=Bot x=10 y=64 z=-3   # any method of the API
 soulbot compare  --a host:25565 --b host:25566 --goal obtain:iron_ingot:1 --ticks 2400
 soulbot diff     a.jsonl b.jsonl
+soulbot arena    --server host:port --runs 3      # fight test, see Combat
 soulbot goals
 ```
 
@@ -209,6 +210,70 @@ time and reports the first tick where position, health, food, inventory, skill o
 differ, with both observations of that tick; `--out-dir` keeps both records for `soulbot diff`
 (which also takes a position tolerance). Randomness on the server side (where an item drop
 lands, mob spawns) makes runs drift apart sooner or later; the report shows where.
+
+## Combat
+
+Bots fight like a good player and only with what a normal client can do: one attack per
+click at Vanilla's reach (3 blocks), no packets a Vanilla client would not send.
+
+- **Timing**: hits only at full attack cooldown (a weapon switch starts it again); critical
+  hits from a jump with slow weapons, timed so the cooldown ends while falling; the first hit
+  and hits on creepers are sprint hits for knockback (the sprint ends with the hit, as in
+  Vanilla); ground hits with a sword when other mobs stand next to the target, so it sweeps.
+- **Footwork**: in reach when the hit is ready, just outside the mob's reach while the weapon
+  recharges, circling the target in a seeded direction; never off a ledge, into lava or (on
+  land) into water.
+- **Shield**: equipped into the offhand by itself; raised while the weapon recharges and a
+  mob is close, and while a skeleton or pillager aims; lowered a tick before the next hit (a
+  client cannot attack while using an item).
+- **Bow**: from 7 blocks (creepers 5, shooters 12), fully drawn, aimed ahead of a moving
+  target and above for the arrow's drop; only with arrows; never at endermen.
+- **Gear**: puts on better armour it carries (select, right-click), chooses the weapon with
+  the most damage per second.
+- **Per mob**: creepers are hit from the very edge of reach and left alone while they hiss
+  (the bot runs until the fuse stops); skeletons and pillagers are approached zig-zagging or
+  shot back from afar; endermen are never looked in the face (also not by humanlike
+  glances) and never shot; witches are rushed; drowned are not followed into the water;
+  spiders count as hostile at night or when angry.
+- **Crowds**: against three or more melee mobs the bot pillars up two blocks (zombies cannot
+  hit up there) and hits down, then steps off when they are gone.
+- **Health**: below 4 hearts it runs from mobs it can outrun until it has healed (eating
+  while hurt keeps natural regeneration going) and fights back when cornered.
+
+Everything comes from the seed and the server's ticks, works with humanlike mode, and each
+part follows the reflex switches (`fight`, `flee`, `creeper`).
+
+### Arena test
+
+`soulbot arena` measures it: for each gear tier and mob a fresh bot (seed + run) stands on a
+walled stone platform 200 blocks up at night, the mob is summoned 8 blocks away and the bot
+fights it (goal `kill`; the group with its reflexes alone). It needs operator rights for the
+bot name (default `Arena`) and prints one JSON line per run and a summary.
+
+```sh
+soulbot arena --server 127.0.0.1:25565 --runs 3 \
+    [--gear none,stone,iron] [--mobs zombie,skeleton,spider,creeper,enderman,drowned,witch,pillager,slime,group]
+```
+
+Gear tiers: `none`; `stone` (stone sword, bread); `iron` (iron sword and axe, shield, bow, 32
+arrows, iron armour, bread, cobblestone), all given into the inventory. `group` is three
+zombies, two skeletons, a spider and a creeper around the bot.
+
+Before and after the combat work (`--runs 3`, seeds 1–3, 30 fights per tier and server;
+Vanilla 26.3 and Soulshale with profile `vanilla`; humanlike on, all reflexes on):
+
+| Server | Gear | Won | Survived | Mean time to kill (s, won fights) | Mean damage taken |
+|---|---|---|---|---|---|
+| Vanilla | none | 19/30 → 25/30 | 23/30 → 28/30 | 10.7 → 14.8 | 11.5 → 10.4 |
+| Vanilla | stone | 24/30 → 29/30 | 28/30 → 29/30 | 4.1 → 6.6 | 4.0 → 4.8 |
+| Vanilla | iron | 24/30 → 30/30 | 29/30 → 30/30 | 3.6 → 6.5 | 2.9 → 1.6 |
+| Soulshale | none | 18/30 → 27/30 | 24/30 → 27/30 | 15.2 → 13.1 | 10.2 → 12.1 |
+| Soulshale | stone | 21/30 → 28/30 | 27/30 → 28/30 | 5.5 → 6.1 | 5.5 → 4.8 |
+| Soulshale | iron | 21/30 → 29/30 | 28/30 → 29/30 | 4.7 → 10.5 | 3.9 → 2.7 |
+
+Creepers and slimes are now killed instead of avoided, skeletons without a weapon and groups
+with gear are won; those long fights raise the mean time to kill. Still lost: a witch without
+a weapon (it heals faster than fists hurt) and most groups without gear.
 
 ## Memory
 

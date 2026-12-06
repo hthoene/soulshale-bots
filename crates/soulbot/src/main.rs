@@ -138,6 +138,34 @@ enum Cmd {
         #[arg(long, default_value_t = 0)]
         tolerance: i64,
     },
+    /// Fight test: a fresh bot per run against each mob with each gear tier, on a walled
+    /// platform at night; prints one JSON line per run and a summary. Needs operator rights
+    /// for the bot name.
+    Arena {
+        #[command(flatten)]
+        server: ServerArgs,
+        #[arg(long, default_value = "Arena")]
+        name: String,
+        /// Gear tiers: none, stone, iron.
+        #[arg(long, value_delimiter = ',', default_value = "none,stone,iron")]
+        gear: Vec<String>,
+        /// Mob scenarios: zombie, skeleton, spider, creeper, enderman, drowned, witch,
+        /// pillager, slime, group.
+        #[arg(
+            long,
+            value_delimiter = ',',
+            default_value = "zombie,skeleton,spider,creeper,enderman,drowned,witch,pillager,slime,group"
+        )]
+        mobs: Vec<String>,
+        /// Runs per gear and mob (run i uses seed + i).
+        #[arg(long, default_value_t = 3)]
+        runs: u64,
+        #[arg(long, default_value_t = 1)]
+        seed: u64,
+        /// Ticks a fight may take.
+        #[arg(long, default_value_t = 1200)]
+        timeout: u64,
+    },
     /// List the goal types.
     Goals,
 }
@@ -286,6 +314,28 @@ async fn run(cmd: Cmd) -> Result<(), String> {
                 "{}",
                 serde_json::to_string_pretty(&result).unwrap_or_default()
             );
+            Ok(())
+        }
+        Cmd::Arena {
+            server,
+            name,
+            gear,
+            mobs,
+            runs,
+            seed,
+            timeout,
+        } => {
+            let fleet = fleet(&server)?;
+            let spec = soulbot::arena::ArenaSpec {
+                name,
+                gear,
+                mobs,
+                runs,
+                seed,
+                timeout,
+            };
+            let result = soulbot::arena::run(&fleet, &spec).await?;
+            println!("{result}");
             Ok(())
         }
         Cmd::Goals => {

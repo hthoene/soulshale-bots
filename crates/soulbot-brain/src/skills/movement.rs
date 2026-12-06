@@ -56,6 +56,12 @@ impl GoTo {
         self
     }
 
+    /// Walking and placing (bridges, pillars), no digging.
+    pub fn no_dig(mut self) -> Self {
+        self.dig = false;
+        self
+    }
+
     /// Walking and digging, no placing.
     pub fn no_building(mut self) -> Self {
         self.place = false;
@@ -475,31 +481,5 @@ impl Skill for Explore {
         if let Some(w) = self.walk.as_mut() {
             w.cancel(ctx);
         }
-    }
-}
-
-/// Runs away from a point until far enough.
-#[derive(Debug)]
-pub struct Flee {
-    from: BlockPos,
-    walk: GoTo,
-}
-
-impl Flee {
-    pub fn new(from: BlockPos, distance: f64) -> Self {
-        Self {
-            from,
-            walk: GoTo::new(PathGoal::Away(from, distance), "away").walk_only(),
-        }
-    }
-}
-
-impl Skill for Flee {
-    fn name(&self) -> String {
-        format!("flee {}", self.from)
-    }
-
-    fn tick(&mut self, ctx: &mut Ctx<'_>) -> Status {
-        self.walk.tick(ctx)
     }
 }

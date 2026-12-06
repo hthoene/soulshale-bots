@@ -1,0 +1,730 @@
+//! Fighting like a good player, with nothing a normal client could not do: hits at full
+//! cooldown from the edge of reach, critical hits from a jump, sprint hits for knockback,
+//! sword sweeps in a crowd, the shield while the weapon recharges or a skeleton aims, the
+//! bow (leading the target) from afar, a pillar against a crowd, and per-mob tactics
+//! (creepers: hit and back off, run while they hiss; endermen: never in the face; witches:
+//! rush; drowned: not into the water).
+
+mod gear;
+mod retreat;
+pub mod tactics;
+
+use soulbot_net::BlockPos;
+use soulbot_net::out::Hand;
+use soulbot_path::Goal as PathGoal;
+use soulbot_world::{BlockView, Entity, World};
+
+pub use retreat::Retreat;
+use tactics::{REACH, Spacing, Style};
+
+use super::movement::GoTo;
+use crate::util::{self, Held};
+use crate::{Action, Ctx, Skill, Status};
+
+/// Neutral mobs that fight once angry (their aggressive flag is set).
+const NEUTRAL: &[&str] = &[
+    "enderman",
+    "zombified_piglin",
+    "piglin",
+    "piglin_brute",
+    "spider",
+    "cave_spider",
+    "wolf",
+    "polar_bear",
+    "iron_golem",
+    "bee",
+    "llama",
+    "trader_llama",
+    "panda",
+    "goat",
+];
+
+/// Monsters that attack on sight (creepers are handled on their own).
+fn hostile_on_sight(e: &Entity) -> bool {
+    e.is_hostile()
+        && !matches!(
+            e.name(),
+            "enderman"
+                | "piglin"
+                | "zombified_piglin"
+                | "creeper"
+                | "ghast"
+                | "spider"
+                | "cave_spider"
+        )
+}
+
+/// A mob the bot should defend itself against: a monster that attacks on sight, a neutral
+/// mob that is angry, or whatever hurt the bot in the last ten seconds.
+pub fn is_threat(e: &Entity, world: &World, tick: u64) -> bool {
+    if e.is_player() || !e.is_living() || e.health.is_some_and(|h| h <= 0.0) {
+        return false;
+    }
+    let spider_night = matches!(e.name(), "spider" | "cave_spider") && world.is_night();
+    hostile_on_sight(e)
+        || spider_night
+        || (e.aggressive && NEUTRAL.contains(&e.name()))
+        || world
+            .player
+            .attacker
+            .is_some_and(|(id, t)| id == e.id && tick <= t + 200)
+}
+
+/// What the bot is doing with the use key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Using {
+    Nothing,
+    Shield,
+    /// Drawing the bow since the tick.
+    Bow(u64),
+}
+
+/// The target as seen this tick.
+#[derive(Debug, Clone, Copy)]
+struct Seen {
+    style: Style,
+    /// Where to look (an enderman's legs, never its face).
+    look: [f64; 3],
+    /// Eyes to hitbox.
+    reach: f64,
+    /// Horizontal distance and unit direction to the target.
+    dist: f64,
+    dir: (f64, f64),
+    /// Nothing solid between the eyes and the target.
+    clear: bool,
+    in_water: bool,
+    /// The target draws a bow or charges a crossbow, for this many ticks.
+    aiming: Option<u64>,
+    swelling: bool,
+}
+
+/// Fights one entity (a defensive fight also turns to other threats that come closer).
+#[derive(Debug)]
+pub struct Fight {
+    target: i32,
+    defend: bool,
+    started: u64,
+    last_attack: u64,
+    held: u16,
+    switched: u64,
+    using: Using,
+    released: u64,
+    walk: Option<GoTo>,
+    replan_at: u64,
+    strafe: f32,
+    strafe_until: u64,
+    gear_until: u64,
+    shield_until: u64,
+    hits: u32,
+    last_pos: Option<[f64; 3]>,
+    velocity: [f64; 3],
+    pillar: Option<GoTo>,
+    perch: Option<BlockPos>,
+    pillar_rest: u64,
+    calm: u32,
+    evade: Option<Retreat>,
+    leave_until: u64,
+}
+
+impl Fight {
+    /// Fights `target` until it is dead (hunting, the `kill` goal).
+    pub fn new(target: i32) -> Self {
+        Self {
+            target,
+            defend: false,
+            started: 0,
+            last_attack: 0,
+            held: 0,
+            switched: 0,
+            using: Using::Nothing,
+            released: 0,
+            walk: None,
+            replan_at: 0,
+            strafe: 1.0,
+            strafe_until: 0,
+            gear_until: 0,
+            shield_until: 0,
+            hits: 0,
+            last_pos: None,
+            velocity: [0.0; 3],
+            pillar: None,
+            perch: None,
+            pillar_rest: 0,
+            calm: 0,
+            evade: None,
+            leave_until: 0,
+        }
+    }
+
+    /// Fights back against `target` and the threats around it (the fight reflex).
+    pub fn defend(target: i32) -> Self {
+        Self {
+            defend: true,
+            ..Self::new(target)
+        }
+    }
+
+    fn release(&mut self, ctx: &mut Ctx<'_>) {
+        if self.using != Using::Nothing {
+            ctx.out.act(Action::ReleaseUse);
+            self.using = Using::Nothing;
+            self.released = ctx.tick;
+        }
+    }
+
+    fn see(&mut self, ctx: &Ctx<'_>, t: &Entity) -> Seen {
+        let eye = ctx.body.eye();
+        let (hw, h) = (t.width() / 2.0, t.height());
+        let min = [t.pos[0] - hw, t.pos[1], t.pos[2] - hw];
+        let max = [t.pos[0] + hw, t.pos[1] + h, t.pos[2] + hw];
+        let center = t.center();
+        let (dx, dz) = (t.pos[0] - ctx.body.pos[0], t.pos[2] - ctx.body.pos[2]);
+        let dist = (dx * dx + dz * dz).sqrt();
+        let dir = if dist > 1e-6 {
+            (dx / dist, dz / dist)
+        } else {
+            (0.0, 1.0)
+        };
+        if let Some(l) = self.last_pos {
+            for ((v, p), l) in self.velocity.iter_mut().zip(t.pos).zip(l) {
+                *v = *v * 0.5 + (p - l) * 0.5;
+            }
+        }
+        self.last_pos = Some(t.pos);
+        let style = tactics::style(t.name());
+        let look = if style == Style::Enderman {
+            [t.pos[0], t.pos[1] + 0.3, t.pos[2]]
+        } else {
+            center
+        };
+        let feet = BlockPos::containing(t.pos[0], t.pos[1] + 0.1, t.pos[2]);
+        Seen {
+            style,
+            look,
+            reach: tactics::box_distance(eye, min, max),
+            dist,
+            dir,
+            clear: line_clear(ctx.world, eye, center),
+            in_water: ctx
+                .world
+                .state(feet)
+                .is_some_and(|s| !s.fluid_state().is_empty()),
+            aiming: t.using_item.then(|| ctx.tick.saturating_sub(t.using_since)),
+            swelling: style == Style::Creeper && t.swell > 0,
+        }
+    }
+
+    /// A defensive fight turns to a threat that is much closer than the target.
+    fn retarget(&mut self, ctx: &Ctx<'_>, current: Option<&Entity>) {
+        if !self.defend || !ctx.tick.is_multiple_of(10) {
+            return;
+        }
+        let me = ctx.body.pos;
+        let cur = current.map_or(f64::MAX, |t| t.dist_sq(me).sqrt());
+        if let Some(e) = ctx
+            .world
+            .nearby_entities(16.0, |e| is_threat(e, ctx.world, ctx.tick))
+            .first()
+            && e.id != self.target
+            && e.dist_sq(me).sqrt() + 2.0 < cur
+        {
+            self.target = e.id;
+            self.last_pos = None;
+            self.velocity = [0.0; 3];
+        }
+    }
+}
+
+/// Whether the bot stands on a pillar at least two blocks above the ground around it.
+fn on_pillar(ctx: &Ctx<'_>) -> bool {
+    let solid = |p: BlockPos| {
+        ctx.world
+            .state(p)
+            .is_some_and(|s| !s.collision_shape().is_empty())
+    };
+    let below = ctx.world.feet().offset(0, -1, 0);
+    ctx.body.on_ground
+        && solid(below)
+        && [(1, 0), (-1, 0), (0, 1), (0, -1)]
+            .iter()
+            .all(|&(x, z)| !solid(below.offset(x, 0, z)) && !solid(below.offset(x, -1, z)))
+}
+
+/// Whether nothing solid is between `from` and `to` (half-block steps).
+fn line_clear(world: &World, from: [f64; 3], to: [f64; 3]) -> bool {
+    let d = [to[0] - from[0], to[1] - from[1], to[2] - from[2]];
+    let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "short distances"
+    )]
+    let steps = (len * 2.0).ceil() as u32;
+    (1..steps).all(|i| {
+        let f = f64::from(i) / f64::from(steps);
+        let p = BlockPos::containing(from[0] + d[0] * f, from[1] + d[1] * f, from[2] + d[2] * f);
+        world
+            .state(p)
+            .is_none_or(|s| s.collision_shape().is_empty())
+    })
+}
+
+impl Skill for Fight {
+    fn name(&self) -> String {
+        format!("fight {}", self.target)
+    }
+
+    fn tick(&mut self, ctx: &mut Ctx<'_>) -> Status {
+        if self.started == 0 {
+            self.started = ctx.tick;
+        }
+        let current = ctx.world.entities.get(&self.target);
+        self.retarget(ctx, current);
+        let Some(target) = ctx.world.entities.get(&self.target) else {
+            self.release(ctx);
+            return Status::Done;
+        };
+        if target.health.is_some_and(|h| h <= 0.0) {
+            self.release(ctx);
+            return Status::Done;
+        }
+        if ctx.tick > self.started + 1200 {
+            self.release(ctx);
+            return Status::Failed("fight takes too long".to_owned());
+        }
+        let main = ctx.world.inventory.main_hand().item;
+        if main != self.held {
+            // A different item in hand starts the attack cooldown again.
+            self.held = main;
+            self.switched = ctx.tick;
+        }
+        let target = target.clone();
+        let seen = self.see(ctx, &target);
+        if seen.swelling && seen.dist < 7.5 && self.perch.is_none() {
+            // A hissing creeper: get out of its reach (the creeper reflex does it too).
+            self.release(ctx);
+            let run = self
+                .evade
+                .get_or_insert_with(|| Retreat::new(target.id, 8.0));
+            if run.tick(ctx) != Status::Running {
+                self.evade = None;
+            }
+            return Status::Running;
+        }
+        if let Some(mut run) = self.evade.take() {
+            run.cancel(ctx);
+        }
+        if seen.reach > 4.0 && ctx.tick >= self.gear_until && self.using == Using::Nothing {
+            if gear::equip(ctx) {
+                self.gear_until = ctx.tick + 2;
+                return Status::Running;
+            }
+            self.gear_until = ctx.tick + 20;
+        }
+        if let Some(s) = self.crowd(ctx, &seen) {
+            return s;
+        }
+        if self.bow(ctx, &target, &seen) {
+            return Status::Running;
+        }
+        self.melee(ctx, &target, &seen)
+    }
+
+    fn cancel(&mut self, ctx: &mut Ctx<'_>) {
+        self.release(ctx);
+        if let Some(mut run) = self.evade.take() {
+            run.cancel(ctx);
+        }
+    }
+}
+
+impl Fight {
+    /// Against three or more melee mobs: pillar up two blocks (zombies cannot reach up
+    /// there) and hit down; step off once the crowd is gone.
+    fn crowd(&mut self, ctx: &mut Ctx<'_>, seen: &Seen) -> Option<Status> {
+        let me = ctx.body.pos;
+        let melee = ctx
+            .world
+            .nearby_entities(8.0, |e| {
+                is_threat(e, ctx.world, ctx.tick)
+                    && matches!(tactics::style(e.name()), Style::Melee | Style::Enderman)
+                    && (e.pos[1] - me[1]).abs() < 2.5
+            })
+            .len();
+        if ctx.tick < self.leave_until {
+            // Stepping off the pillar.
+            ctx.out.look_at(ctx.body, seen.look);
+            ctx.out.controls.forward = 1.0;
+            return Some(Status::Running);
+        }
+        if self.perch.is_none() && self.pillar.is_none() && on_pillar(ctx) {
+            // On a pillar already (this fight was interrupted, or the bot stood there).
+            self.perch = Some(ctx.world.feet());
+            self.calm = 0;
+        }
+        if let Some(top) = self.perch {
+            let feet = ctx.world.feet();
+            if feet != top || !ctx.body.on_ground && ctx.body.velocity[1] < -0.3 {
+                self.perch = None;
+                self.pillar_rest = ctx.tick + 100;
+                return None;
+            }
+            let below = ctx
+                .world
+                .nearby_entities(6.0, |e| is_threat(e, ctx.world, ctx.tick))
+                .len();
+            self.calm = if below == 0 { self.calm + 1 } else { 0 };
+            if self.calm > 40 || (melee == 0 && seen.style == Style::Ranged) {
+                // Step off towards the target.
+                self.perch = None;
+                self.pillar_rest = ctx.tick + 200;
+                self.leave_until = ctx.tick + 10;
+                return Some(Status::Running);
+            }
+            return None;
+        }
+        if self.pillar.is_none()
+            && (melee < 3
+                || ctx.tick < self.pillar_rest
+                || util::scaffold_count(ctx.world) < 2
+                || !ctx.body.on_ground
+                || ctx.body.in_water)
+        {
+            return None;
+        }
+        self.release(ctx);
+        let top = util::standing_block(ctx).offset(0, 2, 0);
+        let p = self
+            .pillar
+            .get_or_insert_with(|| GoTo::new(PathGoal::Block(top), "pillar up").no_dig());
+        match p.tick(ctx) {
+            Status::Running => Some(Status::Running),
+            Status::Done => {
+                self.pillar = None;
+                self.perch = Some(ctx.world.feet());
+                self.calm = 0;
+                Some(Status::Running)
+            }
+            Status::Failed(_) => {
+                self.pillar = None;
+                self.pillar_rest = ctx.tick + 200;
+                None
+            }
+        }
+    }
+
+    /// The bow from a distance; true while it is in use.
+    fn bow(&mut self, ctx: &mut Ctx<'_>, target: &Entity, seen: &Seen) -> bool {
+        let bow = soulbot_data::item("bow");
+        let arrows = soulbot_data::item("arrow").map_or(0, |a| ctx.world.inventory.count(a));
+        let min = match seen.style {
+            Style::Ranged => 12.0,
+            Style::Creeper => 5.0,
+            Style::Enderman | Style::Rush => f64::MAX,
+            Style::Melee => 7.0,
+        };
+        let drawing = match self.using {
+            Using::Bow(since) => Some(since),
+            _ => None,
+        };
+        let usable = bow.is_some_and(|b| ctx.world.inventory.count(b) > 0)
+            && arrows > 0
+            && seen.clear
+            && self.perch.is_none()
+            && seen.dist < 40.0;
+        let far_enough = seen.dist >= if drawing.is_some() { 3.5 } else { min };
+        if !usable || !far_enough {
+            if let Some(since) = drawing {
+                // Too close now: shoot what is drawn if it is worth it, else put it away.
+                if ctx.tick >= since + 8 {
+                    ctx.out.look_at(ctx.body, self.aim(ctx, target));
+                }
+                self.release(ctx);
+            }
+            return false;
+        }
+        let Some(bow) = bow else { return false };
+        if matches!(self.using, Using::Shield) {
+            self.release(ctx);
+        }
+        if util::hold(ctx, |i| i == bow) != Held::Ready {
+            return true;
+        }
+        let aim = self.aim(ctx, target);
+        ctx.out.look_at(ctx.body, aim);
+        ctx.out.controls.using_item = true;
+        match drawing {
+            None if ctx.tick > self.released => {
+                ctx.out.act(Action::UseItem(Hand::Main));
+                self.using = Using::Bow(ctx.tick);
+            }
+            Some(since) if ctx.tick >= since + 21 => self.release(ctx),
+            _ => {}
+        }
+        // Side-step while drawing against shooters.
+        if seen.style == Style::Ranged {
+            self.zigzag(ctx);
+            ctx.out.controls.strafe = self.strafe;
+        }
+        true
+    }
+
+    fn aim(&self, ctx: &Ctx<'_>, target: &Entity) -> [f64; 3] {
+        tactics::bow_aim(ctx.body.eye(), target.center(), self.velocity)
+    }
+
+    /// Changes the side-step direction now and then (seeded).
+    fn zigzag(&mut self, ctx: &mut Ctx<'_>) {
+        if ctx.tick >= self.strafe_until {
+            self.strafe = if ctx.rng.chance(0.5) { 1.0 } else { -1.0 };
+            self.strafe_until = ctx.tick + 8 + ctx.rng.below(10);
+        }
+    }
+}
+
+impl Fight {
+    fn melee(&mut self, ctx: &mut Ctx<'_>, target: &Entity, seen: &Seen) -> Status {
+        if matches!(self.using, Using::Bow(_)) {
+            self.release(ctx);
+        }
+        if let Some(w) = gear::best_weapon(ctx.world)
+            && util::hold(ctx, |i| i == w) == Held::Pending
+        {
+            return Status::Running;
+        }
+        let held = ctx.world.inventory.main_hand().item;
+        let ready_at = self.last_attack.max(self.switched) + util::attack_interval(held);
+        let ready_in = ready_at.saturating_sub(ctx.tick);
+        let perched = self.perch.is_some();
+        // Who to hit: the target, or from a pillar whatever is in reach.
+        let (victim, reach) = if perched {
+            self.nearest_in_reach(ctx)
+                .unwrap_or((target.id, seen.reach))
+        } else {
+            (target.id, seen.reach)
+        };
+        if perched && victim != target.id {
+            if let Some(v) = ctx.world.entities.get(&victim) {
+                ctx.out.look_at(ctx.body, v.center());
+            }
+        } else {
+            ctx.out.look_at(ctx.body, seen.look);
+        }
+        self.shield(ctx, seen, ready_in);
+        if !self.path(ctx, seen, perched) {
+            return Status::Running;
+        }
+        let body = ctx.body;
+        let crowd = self.crowded(ctx, target);
+        // Crits pay off with slow weapons; the hand is better spammed.
+        let can_crit =
+            !perched && !crowd && seen.style != Style::Creeper && util::attack_interval(held) >= 10;
+        if ready_in == 0
+            && reach <= REACH
+            && self.using == Using::Nothing
+            && ctx.tick > self.released
+            && seen.clear
+        {
+            // Wait for the fall of a jump for a critical hit, unless the target gets away.
+            let airborne = !body.on_ground && !body.in_water;
+            let crit = tactics::is_crit(
+                body.on_ground,
+                body.velocity[1],
+                body.fall_distance,
+                body.sprinting,
+            );
+            let wait_crit = can_crit && airborne && !crit && reach < REACH - 0.2;
+            if !wait_crit {
+                ctx.out.act(Action::Attack(victim));
+                self.last_attack = ctx.tick;
+                self.hits += 1;
+            }
+        }
+        self.footwork(ctx, seen, ready_in, perched, can_crit);
+        Status::Running
+    }
+
+    /// The nearest threat in reach and its distance (from a pillar).
+    fn nearest_in_reach(&self, ctx: &Ctx<'_>) -> Option<(i32, f64)> {
+        let eye = ctx.body.eye();
+        ctx.world
+            .nearby_entities(6.0, |e| is_threat(e, ctx.world, ctx.tick))
+            .iter()
+            .map(|e| {
+                let hw = e.width() / 2.0;
+                let min = [e.pos[0] - hw, e.pos[1], e.pos[2] - hw];
+                let max = [e.pos[0] + hw, e.pos[1] + e.height(), e.pos[2] + hw];
+                (e.id, tactics::box_distance(eye, min, max))
+            })
+            .filter(|(_, d)| *d <= REACH)
+            .min_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)))
+    }
+
+    /// Two or more other mobs near the target: ground hits, so the sword sweeps.
+    fn crowded(&self, ctx: &Ctx<'_>, target: &Entity) -> bool {
+        let sword = soulbot_data::ItemId(ctx.world.inventory.main_hand().item)
+            .info()
+            .name
+            .ends_with("_sword");
+        sword
+            && ctx
+                .world
+                .entities
+                .values()
+                .filter(|e| e.id != target.id && e.is_living() && !e.is_player())
+                .filter(|e| e.dist_sq(target.pos) < 4.0)
+                .count()
+                >= 2
+    }
+
+    /// The shield: up while the weapon recharges and the mob is close, or while a shooter
+    /// aims; down a tick before the next hit (a client cannot attack while using an item).
+    fn shield(&mut self, ctx: &mut Ctx<'_>, seen: &Seen, ready_in: u64) {
+        if !gear::has_shield(ctx.world) {
+            return;
+        }
+        let shot_coming = seen.style == Style::Ranged
+            && seen.reach > REACH
+            && seen.aiming.is_some_and(|t| t >= 8);
+        if shot_coming {
+            self.shield_until = ctx.tick + 6;
+        }
+        let melee_danger = seen.reach < 3.6 && ready_in > 2 && seen.style != Style::Creeper;
+        let hit_window = ready_in <= 1 && seen.reach <= REACH + 0.3;
+        let want = !hit_window && (shot_coming || ctx.tick < self.shield_until || melee_danger);
+        match (self.using, want) {
+            (Using::Nothing, true) if ctx.tick > self.released => {
+                ctx.out.act(Action::UseItem(Hand::Off));
+                self.using = Using::Shield;
+            }
+            (Using::Shield, false) => self.release(ctx),
+            _ => {}
+        }
+        if self.using == Using::Shield {
+            ctx.out.controls.using_item = true;
+        }
+    }
+
+    /// Walks a path when the target cannot be reached in a straight line; false while the
+    /// path is in charge of the feet.
+    fn path(&mut self, ctx: &mut Ctx<'_>, seen: &Seen, perched: bool) -> bool {
+        let dy = ctx
+            .world
+            .entities
+            .get(&self.target)
+            .map_or(0.0, |t| t.pos[1] - ctx.body.pos[1]);
+        let direct = perched
+            || seen.dist < 3.0
+            || (seen.clear
+                && dy.abs() < 1.5
+                && retreat::safe_step(
+                    ctx.world,
+                    ctx.body.pos,
+                    seen.dir.0,
+                    seen.dir.1,
+                    !ctx.body.in_water,
+                ));
+        if direct {
+            self.walk = None;
+            return true;
+        }
+        if seen.in_water && !ctx.body.in_water && seen.style != Style::Ranged {
+            // Do not follow into the water: wait at the shore.
+            self.walk = None;
+            return true;
+        }
+        let Some(t) = ctx.world.entities.get(&self.target) else {
+            return true;
+        };
+        let pos = BlockPos::containing(t.pos[0], t.pos[1] + 0.1, t.pos[2]);
+        if self.walk.is_none() || ctx.tick >= self.replan_at {
+            self.walk = Some(GoTo::new(PathGoal::Near(pos, 2.0), "target").walk_only());
+            self.replan_at = ctx.tick + 10;
+        }
+        if let Some(w) = self.walk.as_mut()
+            && w.tick(ctx) != Status::Running
+        {
+            self.walk = None;
+        }
+        false
+    }
+
+    /// Where the feet go: in and out of reach with the cooldown, around the target, and a
+    /// jump for a critical hit.
+    fn footwork(
+        &mut self,
+        ctx: &mut Ctx<'_>,
+        seen: &Seen,
+        ready_in: u64,
+        perched: bool,
+        can_crit: bool,
+    ) {
+        let c = &mut ctx.out.controls;
+        if perched {
+            c.sneak = true;
+            return;
+        }
+        let spacing = tactics::spacing(seen.style, seen.reach, ready_in);
+        let (mut dx, mut dz) = match spacing {
+            Spacing::Close => seen.dir,
+            Spacing::BackOff => (-seen.dir.0, -seen.dir.1),
+            Spacing::Hold => (0.0, 0.0),
+        };
+        let blocking = self.using == Using::Shield;
+        let approach_shooter = seen.style == Style::Ranged && seen.reach > REACH + 1.0;
+        if approach_shooter || (spacing != Spacing::Close && seen.style != Style::Rush) {
+            self.zigzag(ctx);
+            // Circle the target (left-hand side is (dz, -dx) of the direction to it).
+            let s = f64::from(self.strafe);
+            let side = if approach_shooter { 0.8 } else { 0.6 };
+            dx += -seen.dir.1 * s * side;
+            dz += seen.dir.0 * s * side;
+        }
+        let dry = !ctx.body.in_water;
+        let me = ctx.body.pos;
+        let len = (dx * dx + dz * dz).sqrt();
+        if len > 1e-6 && !retreat::safe_step(ctx.world, me, dx / len, dz / len, dry) {
+            // Blocked or unsafe that way: straight towards or away from the target only.
+            let s = (dx * seen.dir.0 + dz * seen.dir.1).signum();
+            let (ax, az) = (seen.dir.0 * s, seen.dir.1 * s);
+            (dx, dz) = if retreat::safe_step(ctx.world, me, ax, az, dry) {
+                (ax, az)
+            } else {
+                (0.0, 0.0)
+            };
+        }
+        if seen.in_water
+            && !ctx.body.in_water
+            && spacing == Spacing::Close
+            && seen.style != Style::Ranged
+        {
+            // Never step into the water after it.
+            let ahead = BlockPos::containing(me[0] + seen.dir.0, me[1] + 0.1, me[2] + seen.dir.1);
+            if ctx
+                .world
+                .state(ahead)
+                .is_some_and(|s| !s.fluid_state().is_empty())
+            {
+                (dx, dz) = (0.0, 0.0);
+            }
+        }
+        let yaw = ctx.out.look.map_or(ctx.body.yaw, |l| l.0);
+        let (fwd, strafe) = tactics::keys_towards(yaw, dx, dz);
+        let first_hit = self.hits == 0;
+        let c = &mut ctx.out.controls;
+        c.forward = fwd;
+        c.strafe = strafe;
+        // Sprint in for knockback (the first hit, creepers, rushing, closing on shooters);
+        // a critical hit needs the sprint off.
+        let sprint_in = spacing == Spacing::Close
+            && (first_hit
+                || matches!(seen.style, Style::Creeper | Style::Rush)
+                || approach_shooter);
+        c.sprint = sprint_in && !blocking && fwd > 0.0 && ctx.world.player.food > 6;
+        let crit_jump = can_crit
+            && !c.sprint
+            && !blocking
+            && tactics::jump_for_crit(seen.style, ready_in, seen.reach, ctx.body.on_ground);
+        c.jump = crit_jump || (ctx.body.horizontal_collision && fwd > 0.0) || ctx.body.in_water;
+    }
+}

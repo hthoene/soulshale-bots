@@ -62,7 +62,16 @@ impl Bot {
                 let id = self.world.menu.take().map_or(0, |m| m.id);
                 out::container_close(id)
             }
-            Action::Attack(e) => out::attack(*e),
+            Action::Attack(e) => {
+                if self.body.sprinting {
+                    // A sprint hit knocks back and ends the sprint (`Player.attack`); the
+                    // sprint key starts it again without a new packet, as in Vanilla.
+                    self.body.sprinting = false;
+                    self.body.velocity[0] *= 0.6;
+                    self.body.velocity[2] *= 0.6;
+                }
+                out::attack(*e)
+            }
             Action::Interact { entity, hand } => out::interact(*entity, *hand, false),
             Action::Chat(m) => out::chat(m),
             Action::Command(c) => out::chat_command(c.trim_start_matches('/')),

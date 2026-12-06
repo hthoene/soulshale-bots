@@ -1,10 +1,11 @@
 //! Reflexes: urgent behaviour that pre-empts the goal, highest priority first.
 
-use soulbot_net::BlockPos;
 use soulbot_path::Goal as PathGoal;
 use soulbot_world::{BlockView, Entity};
 
-use crate::skills::{CollectDrops, Eat, Fight, Flee, GoTo, PlaceNearby, Respawn, Sleep};
+use crate::skills::{
+    CollectDrops, Eat, Fight, GoTo, PlaceNearby, Respawn, Retreat, Sleep, is_threat, tactics,
+};
 use crate::{Ctx, Skill, Status};
 
 /// The reflexes, in priority order.
@@ -182,8 +183,8 @@ pub enum Want {
     Respawn,
     EscapeLava,
     Surface,
-    AvoidCreeper(BlockPos),
-    Flee(BlockPos),
+    AvoidCreeper(i32),
+    Flee(i32),
     Fight(i32),
     Eat,
     Sleep,
@@ -212,9 +213,9 @@ impl Want {
             Want::Respawn => Box::new(Respawn::default()),
             Want::EscapeLava => Box::new(Escape::default()),
             Want::Surface => Box::new(Surface),
-            Want::AvoidCreeper(p) => Box::new(Flee::new(p, 9.0)),
-            Want::Flee(p) => Box::new(Flee::new(p, 16.0)),
-            Want::Fight(id) => Box::new(Fight::new(id)),
+            Want::AvoidCreeper(id) => Box::new(Retreat::new(id, 8.0)),
+            Want::Flee(id) => Box::new(Retreat::new(id, 16.0)),
+            Want::Fight(id) => Box::new(Fight::defend(id)),
             Want::Eat => Box::new(Eat::default()),
             Want::Sleep => Box::new(Sleep::default()),
             Want::Torch(item) => Box::new(PlaceNearby::new(item)),
@@ -266,27 +267,12 @@ impl Reflexes {
         if ctx.body.eyes_in_water && ok(Kind::Surface) {
             return Some(Want::Surface);
         }
-        let me = ctx.body.pos;
-        if ok(Kind::AvoidCreeper)
-            && let Some(c) = w.nearby_entities(5.0, |e| e.name() == "creeper").first()
-        {
-            return Some(Want::AvoidCreeper(block_of(c)));
-        }
-        let fighting = current == Some(Kind::Fight);
-        let hostile = w
-            .nearby_entities(if fighting { 16.0 } else { 8.0 }, aggressive)
-            .first()
-            .map(|e| (e.id, block_of(e), e.dist_sq(me)));
-        if let Some((id, pos, d2)) = hostile {
-            if w.player.health <= 8.0 && ok(Kind::Flee) {
-                return Some(Want::Flee(pos));
-            }
-            if ok(Kind::Fight) && (fighting || d2 <= 36.0) {
-                return Some(Want::Fight(id));
-            }
+        if let Some(w) = self.combat(ctx, current) {
+            return Some(w);
         }
         let eating = current == Some(Kind::Eat);
-        let hungry = w.player.food <= 14 || (w.player.health < 14.0 && w.player.food < 18);
+        // Hurt: eat to keep healing (natural regeneration needs a full food bar).
+        let hungry = w.player.food <= 14 || (w.player.health < 14.0 && w.player.food < 20);
         if (eating || hungry) && ok(Kind::Eat) && has_food(ctx) {
             return Some(Want::Eat);
         }
@@ -312,8 +298,54 @@ impl Reflexes {
     }
 }
 
-fn block_of(e: &Entity) -> BlockPos {
-    BlockPos::containing(e.pos[0], e.pos[1] + 0.1, e.pos[2])
+impl Reflexes {
+    /// Creepers, fleeing and fighting. A creeper is fought (hit and back off) when the
+    /// fight reflex is on and the bot is healthy, else avoided; a hissing one is always
+    /// avoided. A fleeing bot keeps running until it has healed (health 14).
+    fn combat(&self, ctx: &Ctx<'_>, current: Option<Kind>) -> Option<Want> {
+        let w = ctx.world;
+        let t = ctx.tick;
+        let ok = |k: Kind| self.ready(k, t);
+        let health = w.player.health;
+        let can_fight = ok(Kind::Fight);
+        let fight_creeper = |e: &Entity| can_fight && health > 10.0 && e.swell <= 0;
+        let avoiding = current == Some(Kind::AvoidCreeper);
+        let me = ctx.body.pos;
+        // Avoided: a hissing creeper (while it is within 8 blocks once running), or any on
+        // the same level when the bot will not fight it.
+        let avoid = |e: &Entity| {
+            let d2 = e.dist_sq(me);
+            let level = (e.pos[1] - me[1]).abs() < 1.5;
+            (e.swell > 0 && d2 <= if avoiding { 64.0 } else { 25.0 })
+                || (!fight_creeper(e) && level && d2 <= 25.0)
+        };
+        if ok(Kind::AvoidCreeper)
+            && let Some(c) = w
+                .nearby_entities(8.0, |e| e.name() == "creeper" && avoid(e))
+                .first()
+        {
+            return Some(Want::AvoidCreeper(c.id));
+        }
+        let fighting = current == Some(Kind::Fight);
+        let fleeing = current == Some(Kind::Flee);
+        let busy = fighting || fleeing;
+        // Melee mobs are met within 6 blocks, shooters within 16 (they keep their distance).
+        let engage = |e: &Entity| {
+            let d2 = e.dist_sq(me);
+            busy || d2 <= 36.0
+                || (tactics::style(e.name()) == tactics::Style::Ranged && d2 <= 256.0)
+        };
+        let (id, outrun) = w
+            .nearby_entities(16.0, |e| {
+                (is_threat(e, w, t) || (e.name() == "creeper" && fight_creeper(e))) && engage(e)
+            })
+            .first()
+            .map(|e| (e.id, tactics::can_outrun(e.name())))?;
+        if (health <= 8.0 || (fleeing && health < 14.0)) && outrun && ok(Kind::Flee) {
+            return Some(Want::Flee(id));
+        }
+        can_fight.then_some(Want::Fight(id))
+    }
 }
 
 /// Monsters that attack on sight (endermen and piglins only when provoked).
