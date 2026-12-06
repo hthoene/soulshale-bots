@@ -260,6 +260,13 @@ Gear tiers: `none`; `stone` (stone sword, bread); `iron` (iron sword and axe, sh
 arrows, iron armour, bread, cobblestone), all given into the inventory. `group` is three
 zombies, two skeletons, a spider and a creeper around the bot.
 
+Each run line also has `hits` (the same as the `hits` of `status`): the attacks the bot sent,
+what Vanilla's `Player.attack` makes of each from what the bot sent before (crit, full strength,
+weak, sprint knockback), how the server judged them (the attack sound it played where the bot
+stands: crit, strong, sweep, weak, knockback, no damage) and every mismatch with the bot's
+state. A server that judges hits like Vanilla only differs where a packet crossed a tick
+boundary late. `--record DIR` keeps each fight's per-tick record (`<gear>-<mob>-<seed>.jsonl`).
+
 Before and after the combat work (`--runs 3`, seeds 1–3, 30 fights per tier and server;
 Vanilla 26.3 and Soulshale with profile `vanilla`; humanlike on, all reflexes on):
 
@@ -275,6 +282,24 @@ Vanilla 26.3 and Soulshale with profile `vanilla`; humanlike on, all reflexes on
 Creepers and slimes are now killed instead of avoided, skeletons without a weapon and groups
 with gear are won; those long fights raise the mean time to kill. Still lost: a witch without
 a weapon (it heals faster than fists hurt) and most groups without gear.
+
+## Inventory and food
+
+One keep ranking, read from Vanilla's data, decides what a bot gives up first: the goal's items,
+tools, weapons, armour, shields, safe food, precious items (`#beacon_payment_items`) and what is
+made from them and anything rarer than common are never given up; the rest ranks by rarity,
+whether it leads to gear (an ingredient of a tool, weapon or armour, directly or one craft or
+smelt away), recipe depth and how many recipes use it, and a spare stack counts less than the
+first. With a full inventory the bot walks to a drop only when it fits or is worth more than its
+cheapest junk; next to it, it turns away, stops and throws that junk stack out (Ctrl+Q over the
+slot) and leaves what it threw away lying. The same ranking picks the block to build with and
+what goes into a chest.
+
+The bot eats the best safe food. Food with harmful effects is emergency food: rotten flesh and
+raw chicken (hunger only) at 3 food bars or less without safe food, spider eyes and poisonous
+potatoes (poison) at 1.5 bars or less and with more than 5 hearts; never pufferfish, suspicious
+stew, chorus fruit or golden apples. A hungry bot that only has emergency food still goes for
+real food.
 
 ## Memory
 

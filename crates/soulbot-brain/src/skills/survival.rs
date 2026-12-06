@@ -62,7 +62,8 @@ impl Skill for Respawn {
     }
 }
 
-/// Eats the best safe food until full or out of food.
+/// Eats the best safe food until full or out of food; emergency food only when hunger is bad
+/// and nothing else is left.
 #[derive(Debug, Default)]
 pub struct Eat {
     using_since: Option<u64>,
@@ -99,14 +100,14 @@ impl Skill for Eat {
         if ctx.world.player.food >= 20 {
             return Status::Done;
         }
-        let best = inv
-            .storage_slots()
-            .map(|s| inv.get(s))
-            .filter(|s| !s.is_empty() && util::safe_food_value(s.item) > 0)
-            .max_by_key(|s| (util::safe_food_value(s.item), std::cmp::Reverse(s.item)))
-            .map(|s| s.item);
-        let Some(item) = best else {
-            return Status::Failed("no food".to_owned());
+        // Safe food; emergency food (rotten flesh, …) only when nothing else is left.
+        let Some(item) = util::food_to_eat(ctx.world) else {
+            // Emergency food stops once the worst hunger is gone.
+            return if self.item != 0 {
+                Status::Done
+            } else {
+                Status::Failed("no food".to_owned())
+            };
         };
         match util::hold(ctx, |i| i == item) {
             Held::Ready => {}

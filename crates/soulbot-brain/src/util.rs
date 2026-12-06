@@ -2,7 +2,7 @@
 
 use soulbot_data::{BlockState, GameData, break_ticks, is_correct_tool};
 use soulbot_net::out::ClickMode;
-use soulbot_net::{BlockPos, Face, ItemStack};
+use soulbot_net::{BlockPos, Face};
 use soulbot_path::Options;
 use soulbot_world::{World, slot};
 
@@ -40,11 +40,14 @@ pub fn scaffold_count(world: &World, keep: &[u16]) -> u32 {
     world.inventory.count_where(|i| items.contains(&i))
 }
 
-/// The cheapest scaffold block the bot carries.
+/// The cheapest scaffold block the bot carries, by the keep ranking ([`crate::value`]).
 pub fn cheapest_scaffold(world: &World, keep: &[u16]) -> Option<u16> {
     scaffold_items(keep)
         .into_iter()
-        .find(|&i| world.inventory.count(i) > 0)
+        .enumerate()
+        .filter(|&(_, i)| world.inventory.count(i) > 0)
+        .min_by_key(|&(n, i)| (crate::value::item_value(&world.data, keep, i), n))
+        .map(|(_, i)| i)
 }
 
 /// Path options from what the bot carries (`keep`: items not to build with).
@@ -186,6 +189,13 @@ pub fn best_tool(world: &World, data: &GameData, state: BlockState) -> u16 {
 
 /// Ticks between attacks with `item` in hand (`20 / attack speed`).
 pub fn attack_interval(item: u16) -> u64 {
+    let ticks = attack_delay(item).ceil();
+    if ticks > 100.0 { 100 } else { ticks as u64 }
+}
+
+/// `getCurrentItemAttackStrengthDelay` with `item` in hand: `20 / attack speed` ticks (the
+/// item's own modifiers on the base 4).
+pub fn attack_delay(item: u16) -> f64 {
     let speed_attr = soulbot_data::tables::registry::ATTRIBUTE.id("minecraft:attack_speed");
     let mut speed = 4.0;
     if item != 0 {
@@ -195,8 +205,7 @@ pub fn attack_interval(item: u16) -> u64 {
             }
         }
     }
-    let ticks = (20.0 / speed.max(0.5)).ceil();
-    if ticks > 100.0 { 100 } else { ticks as u64 }
+    20.0 / speed.max(0.5)
 }
 
 /// Attack damage bonus of `item` (sword > axe > hand).
@@ -226,10 +235,39 @@ pub fn safe_food_value(item: u16) -> i32 {
     if harmful { 0 } else { food.nutrition }
 }
 
-/// Whether the stack is an item the bot should keep (tools, weapons, food, armor).
-pub fn is_valuable(stack: &ItemStack) -> bool {
-    let i = soulbot_data::ItemId(stack.item).info();
-    i.tool != u16::MAX || i.weapon.is_some() || i.food.is_some() || i.equip_slot != 0
+/// At or below this food level a bot without safe food eats emergency food that only makes
+/// hungry (rotten flesh, raw chicken).
+pub const EMERGENCY_FOOD_LEVEL: i32 = 6;
+/// At or below this food level (with health to spare) also food that poisons (spider eyes,
+/// poisonous potatoes).
+pub const POISON_FOOD_LEVEL: i32 = 3;
+
+/// What to eat now: the best safe food; without any, emergency food when the hunger is bad
+/// enough (hunger-only food first, more nutrition first).
+pub fn food_to_eat(world: &World) -> Option<u16> {
+    let inv = &world.inventory;
+    let held = || {
+        inv.storage_slots()
+            .map(|s| inv.get(s))
+            .filter(|s| !s.is_empty())
+            .map(|s| s.item)
+    };
+    let safe = held()
+        .filter(|&i| safe_food_value(i) > 0)
+        .max_by_key(|&i| (safe_food_value(i), std::cmp::Reverse(i)));
+    if safe.is_some() {
+        return safe;
+    }
+    let p = &world.player;
+    let poison_ok = p.food <= POISON_FOOD_LEVEL && p.health > 10.0;
+    if p.food > EMERGENCY_FOOD_LEVEL {
+        return None;
+    }
+    held()
+        .filter_map(|i| crate::value::emergency_food(i).map(|(n, poison)| (i, n, poison)))
+        .filter(|&(_, _, poison)| !poison || poison_ok)
+        .max_by_key(|&(i, n, poison)| (!poison, n, std::cmp::Reverse(i)))
+        .map(|(i, _, _)| i)
 }
 
 /// The direction from `from` to the adjacent `to` as a face of `from`.

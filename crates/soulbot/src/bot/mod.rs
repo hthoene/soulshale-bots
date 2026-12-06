@@ -8,6 +8,7 @@
 
 mod act;
 mod control;
+mod hits;
 mod human;
 pub mod perceive;
 mod progress;
@@ -184,6 +185,8 @@ struct Bot {
     settle: u32,
     /// The goal's progress on disk (none: not kept).
     progress: Option<progress::ProgressFile>,
+    /// The server's judgement of the bot's hits.
+    hits: hits::HitAudit,
 }
 
 /// Runs a bot until it is stopped, disconnected or reaches `max_ticks`.
@@ -331,6 +334,7 @@ impl Bot {
             goal_reported: false,
             settle: SETTLE_TICKS,
             progress,
+            hits: hits::HitAudit::default(),
         })
     }
 
@@ -654,6 +658,13 @@ impl Bot {
         if swing {
             self.conn.queue_body(&soulbot_net::out::punch().0)?;
         }
+        let hand = self.world.inventory.main_hand().item;
+        self.hits.tick(
+            self.tick,
+            hand,
+            self.body.pos,
+            &mut self.world.attack_sounds,
+        );
         self.send_input(&out)?;
         if !self.world.player.dead {
             let data = Arc::clone(&self.shared.data);

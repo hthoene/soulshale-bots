@@ -31,6 +31,8 @@ pub struct ArenaSpec {
     pub seed: u64,
     /// Ticks a fight may take.
     pub timeout: u64,
+    /// Keep each fight's per-tick record here (`<gear>-<mob>-<seed>.jsonl`).
+    pub record: Option<std::path::PathBuf>,
 }
 
 /// The gear tiers: items given to the inventory (the bot equips armour and the shield itself).
@@ -104,6 +106,8 @@ struct Run {
     end: End,
     ticks: u64,
     damage: f64,
+    /// The server's judgement of the bot's hits (the status `hits`).
+    hits: Value,
 }
 
 impl Run {
@@ -116,6 +120,7 @@ impl Run {
             "end": format!("{:?}", self.end).to_lowercase(),
             "ticks": self.ticks,
             "damage": self.damage,
+            "hits": self.hits,
         })
     }
 }
@@ -158,6 +163,7 @@ pub async fn run(fleet: &Arc<Fleet>, spec: &ArenaSpec) -> Result<Value, String> 
                     end: r.0,
                     ticks: r.1,
                     damage: r.2,
+                    hits: r.3,
                 };
                 println!("{}", r.json());
                 runs.push(r);
@@ -167,7 +173,7 @@ pub async fn run(fleet: &Arc<Fleet>, spec: &ArenaSpec) -> Result<Value, String> 
     Ok(summary(&runs))
 }
 
-/// One fight: spawn, set up, fight, stop. Returns (end, ticks, damage).
+/// One fight: spawn, set up, fight, stop. Returns (end, ticks, damage, hits).
 async fn one(
     fleet: &Arc<Fleet>,
     spec: &ArenaSpec,
@@ -175,19 +181,19 @@ async fn one(
     mob: &str,
     seed: u64,
     center: &mut Option<(i32, i32)>,
-) -> Result<(End, u64, f64), String> {
+) -> Result<(End, u64, f64, Value), String> {
     let bot = spec.name.as_str();
     let goal = if mob == "group" {
         json!({"type": "idle"})
     } else {
         json!({"type": "kill", "entity": mob, "count": 1})
     };
-    fleet
-        .call(
-            "spawn_bot",
-            json!({"name": bot, "seed": seed, "goal": {"type": "idle"}}),
-        )
-        .await?;
+    let mut params = json!({"name": bot, "seed": seed, "goal": {"type": "idle"}});
+    if let Some(dir) = &spec.record {
+        let file = dir.join(format!("{gear}-{mob}-{seed}.jsonl"));
+        params["record"] = json!(file.to_string_lossy());
+    }
+    fleet.call("spawn_bot", params).await?;
     let result = async {
         let status = ready(fleet, bot).await?;
         let (cx, cz) = *center.get_or_insert_with(|| {
@@ -203,7 +209,10 @@ async fn one(
         fleet
             .call("set_goal", json!({"bot": bot, "goal": goal}))
             .await?;
-        watch(fleet, bot, mob, spec.timeout).await
+        let (end, ticks, damage) = watch(fleet, bot, mob, spec.timeout).await?;
+        let status = fleet.call("status", json!({"bot": bot})).await?;
+        let hits = status.get("hits").cloned().unwrap_or(Value::Null);
+        Ok((end, ticks, damage, hits))
     }
     .await;
     let _ = fleet.call("stop", json!({"bot": bot})).await;
