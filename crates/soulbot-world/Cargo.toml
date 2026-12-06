@@ -1,0 +1,17 @@
+[package]
+name = "soulbot-world"
+description = "World model built from server packets: chunks, blocks, entities, inventory, player state."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+soulbot-data.workspace = true
+soulbot-net.workspace = true
+soulshale-protocol.workspace = true
+
+[lints]
+workspace = true

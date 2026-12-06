@@ -1,0 +1,186 @@
+//! Brain output to packets: actions, input keys, sprinting and movement, like the Vanilla
+//! client sends them.
+
+use soulbot_brain::{Action, Output};
+use soulbot_net::out::{self, Command, DigAction, Keys, MoveFlags};
+
+use super::Bot;
+
+/// Squared distance after which the position is sent (`LocalPlayer.sendPosition`).
+const MOVE_EPSILON_SQ: f64 = 2.0e-4 * 2.0e-4;
+/// Ticks after which the position is sent even without movement.
+const POSITION_REMINDER: u32 = 20;
+
+impl Bot {
+    fn next_sequence(&mut self) -> i32 {
+        self.sequence = self.sequence.wrapping_add(1).max(1);
+        self.sequence
+    }
+
+    fn rot(&self) -> [f32; 2] {
+        [self.body.yaw, self.body.pitch]
+    }
+
+    pub(super) fn action(&mut self, a: &Action) -> Result<(), String> {
+        let body = match a {
+            Action::Dig { action, pos, face } => {
+                let seq = match action {
+                    DigAction::Start | DigAction::Stop => self.next_sequence(),
+                    _ => 0,
+                };
+                if *action == DigAction::Stop {
+                    // The client breaks the block at once; the server corrects it if refused.
+                    self.world.set_block(*pos, 0);
+                }
+                out::player_action(*action, *pos, *face, seq)
+            }
+            Action::UseOn {
+                hand,
+                pos,
+                face,
+                cursor,
+            } => {
+                let seq = self.next_sequence();
+                out::use_item_on(*hand, *pos, *face, *cursor, seq)
+            }
+            Action::UseItem(hand) => {
+                let seq = self.next_sequence();
+                out::use_item(*hand, seq, self.rot())
+            }
+            Action::ReleaseUse => out::player_action(
+                DigAction::ReleaseUseItem,
+                soulbot_net::BlockPos::new(0, 0, 0),
+                soulbot_net::Face::Down,
+                0,
+            ),
+            Action::Select(slot) => {
+                self.world.inventory.selected = (*slot).min(8);
+                out::set_carried_item(i16::from((*slot).min(8)))
+            }
+            Action::Click { slot, button, mode } => self.click(*slot, *button, *mode),
+            Action::CloseMenu => {
+                let id = self.world.menu.take().map_or(0, |m| m.id);
+                out::container_close(id)
+            }
+            Action::Attack(e) => out::attack(*e),
+            Action::Interact { entity, hand } => out::interact(*entity, *hand, false),
+            Action::Chat(m) => out::chat(m),
+            Action::Command(c) => out::chat_command(c.trim_start_matches('/')),
+            Action::Respawn => out::respawn(),
+            Action::MenuButton(b) => {
+                out::container_button(self.world.menu.as_ref().map_or(0, |m| m.id), *b)
+            }
+            Action::SelectTrade(i) => out::select_trade(*i),
+            Action::Rename(n) => out::rename_item(n),
+            Action::SwapOffhand => out::player_action(
+                DigAction::SwapOffhand,
+                soulbot_net::BlockPos::new(0, 0, 0),
+                soulbot_net::Face::Down,
+                0,
+            ),
+            Action::DropStack => out::player_action(
+                DigAction::DropAll,
+                soulbot_net::BlockPos::new(0, 0, 0),
+                soulbot_net::Face::Down,
+                0,
+            ),
+            Action::Suggest(t) => {
+                self.suggest_id += 1;
+                out::command_suggestion(self.suggest_id, t)
+            }
+        };
+        self.conn.queue_body(&body.0)
+    }
+
+    /// A click without predicted slot changes: the server answers with the real contents,
+    /// and skills wait for the new state id.
+    fn click(&self, slot: i16, button: i8, mode: out::ClickMode) -> out::Body {
+        let (id, state) = match &self.world.menu {
+            Some(m) => (m.id, m.state_id),
+            None => (0, self.world.inventory.state_id),
+        };
+        out::container_click(
+            id,
+            state,
+            slot,
+            button,
+            mode,
+            &[],
+            &self.world.inventory.carried,
+        )
+    }
+
+    /// `player_input` when the keys change, sprint commands when sprinting changes.
+    pub(super) fn send_input(&mut self, o: &Output) -> Result<(), String> {
+        let c = &o.controls;
+        let keys = Keys {
+            forward: c.forward > 0.0,
+            backward: c.forward < 0.0,
+            left: c.strafe > 0.0,
+            right: c.strafe < 0.0,
+            jump: c.jump,
+            shift: c.sneak,
+            sprint: c.sprint,
+        };
+        if keys.bits() != self.sent.keys {
+            self.sent.keys = keys.bits();
+            self.conn.queue_body(&out::player_input(keys).0)?;
+        }
+        Ok(())
+    }
+
+    /// Movement packets after the body moved (`LocalPlayer.sendPosition`).
+    pub(super) fn send_position(&mut self) -> Result<(), String> {
+        let id = self.world.player.entity_id;
+        if self.body.sprinting != self.sent.sprinting {
+            self.sent.sprinting = self.body.sprinting;
+            let cmd = if self.body.sprinting {
+                Command::StartSprinting
+            } else {
+                Command::StopSprinting
+            };
+            self.conn.queue_body(&out::player_command(id, cmd).0)?;
+        }
+        let p = self.body.pos;
+        let d = [
+            p[0] - self.sent.pos[0],
+            p[1] - self.sent.pos[1],
+            p[2] - self.sent.pos[2],
+        ];
+        self.sent.since_pos += 1;
+        let moved = d[0] * d[0] + d[1] * d[1] + d[2] * d[2] > MOVE_EPSILON_SQ
+            || self.sent.since_pos >= POSITION_REMINDER;
+        let rot = self.rot();
+        let rotated = rot != self.sent.rot;
+        let flags = MoveFlags {
+            on_ground: self.body.on_ground,
+            horizontal_collision: self.body.horizontal_collision,
+        };
+        let body = if moved && rotated {
+            Some(out::move_pos_rot(p, rot, flags))
+        } else if moved {
+            Some(out::move_pos(p, flags))
+        } else if rotated {
+            Some(out::move_rot(rot, flags))
+        } else if flags.on_ground != self.sent.on_ground
+            || flags.horizontal_collision != self.sent.collision
+        {
+            Some(out::move_status(flags))
+        } else {
+            None
+        };
+        if let Some(b) = body {
+            self.conn.queue_body(&b.0)?;
+        }
+        if moved {
+            self.sent.pos = p;
+            self.sent.since_pos = 0;
+        }
+        if rotated {
+            self.sent.rot = rot;
+        }
+        self.sent.on_ground = flags.on_ground;
+        self.sent.collision = flags.horizontal_collision;
+        Ok(())
+    }
+}

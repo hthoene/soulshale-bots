@@ -1,0 +1,188 @@
+//! Answers to queries: status, inventory, where, chat.
+
+use serde_json::{Value, json};
+use soulbot_brain::GoalState;
+use soulbot_data::{block_name, entity_name, item_name};
+use soulbot_net::{BlockPos, ItemStack};
+use soulbot_world::BlockView;
+
+use super::{Bot, Query};
+
+/// Most chat lines one query returns.
+const MAX_CHAT: usize = 256;
+
+fn stack(s: &ItemStack) -> Value {
+    if s.is_empty() {
+        Value::Null
+    } else {
+        json!({"item": item_name(s.item), "count": s.count})
+    }
+}
+
+fn round(v: f64) -> f64 {
+    (v * 1000.0).round() / 1000.0
+}
+
+impl Bot {
+    pub(super) fn query(&self, q: &Query) -> Value {
+        match q {
+            Query::Status => self.status(),
+            Query::Inventory => self.inventory(),
+            Query::Where => self.where_am_i(),
+            Query::Chat {
+                since,
+                limit,
+                filter,
+                kinds,
+            } => self.chat(*since, *limit, filter.as_deref(), kinds),
+        }
+    }
+
+    fn status(&self) -> Value {
+        let p = &self.world.player;
+        let goal_state = match &self.brain.state {
+            GoalState::Active => json!("active"),
+            GoalState::Done { tick } => json!({"done": tick}),
+            GoalState::Failed { tick, reason } => json!({"failed": tick, "reason": reason}),
+        };
+        json!({
+            "name": &*self.name,
+            "phase": if self.spawned { "playing" } else { "joining" },
+            "seed": self.cfg.seed,
+            "tick": self.tick,
+            "pos": self.body.pos.map(round),
+            "health": p.health,
+            "food": p.food,
+            "saturation": p.saturation,
+            "xp_level": p.xp_level,
+            "dead": p.dead,
+            "game_mode": p.game_mode,
+            "dimension": self.world.dimension,
+            "time_of_day": self.world.time_of_day(),
+            "goal": self.brain.goal_name(),
+            "goal_state": goal_state,
+            "activity": self.brain.activity(),
+            "chunks": self.world.loaded_chunks(),
+            "entities": self.world.entities.len(),
+            "bytes_in": self.conn.bytes_in,
+            "bytes_out": self.conn.bytes_out,
+        })
+    }
+
+    fn inventory(&self) -> Value {
+        let inv = &self.world.inventory;
+        let slots: Vec<Value> = (0..soulbot_world::slot::COUNT)
+            .filter(|&s| !inv.get(s).is_empty())
+            .map(|s| json!({"slot": s, "item": item_name(inv.get(s).item), "count": inv.get(s).count}))
+            .collect();
+        let totals: serde_json::Map<String, Value> = inv
+            .totals()
+            .into_iter()
+            .map(|(i, n)| (item_name(i).to_owned(), json!(n)))
+            .collect();
+        let menu = self.world.menu.as_ref().map(|m| {
+            json!({
+                "kind": m.kind,
+                "title": m.title,
+                "slots": m.slots.iter().take(m.own_slots()).enumerate()
+                    .filter(|(_, s)| !s.is_empty())
+                    .map(|(i, s)| json!({"slot": i, "item": item_name(s.item), "count": s.count}))
+                    .collect::<Vec<_>>(),
+                "offers": m.offers.len(),
+            })
+        });
+        json!({
+            "selected": inv.selected,
+            "main_hand": stack(inv.main_hand()),
+            "offhand": stack(inv.offhand()),
+            "carried": stack(&inv.carried),
+            "totals": totals,
+            "slots": slots,
+            "menu": menu,
+        })
+    }
+
+    /// The first non-air block along the view ray within 5 blocks.
+    fn looking_at(&self) -> Option<(BlockPos, &'static str)> {
+        let eye = self.body.eye();
+        let (yaw, pitch) = (
+            f64::from(self.body.yaw).to_radians(),
+            f64::from(self.body.pitch).to_radians(),
+        );
+        let dir = [
+            -yaw.sin() * pitch.cos(),
+            -pitch.sin(),
+            yaw.cos() * pitch.cos(),
+        ];
+        (1..=100).find_map(|i| {
+            let t = f64::from(i) * 0.05;
+            let p = BlockPos::containing(
+                eye[0] + dir[0] * t,
+                eye[1] + dir[1] * t,
+                eye[2] + dir[2] * t,
+            );
+            let s = self.world.state(p)?;
+            (!s.is_air()).then(|| (p, block_name(s.block().0)))
+        })
+    }
+
+    fn where_am_i(&self) -> Value {
+        let feet = self.world.feet();
+        let below = self
+            .world
+            .state(feet.down())
+            .map_or("unloaded", |s| block_name(s.block().0));
+        let entities: Vec<Value> = self
+            .world
+            .nearby_entities(24.0, |_| true)
+            .into_iter()
+            .take(16)
+            .map(|e| {
+                let name = self.world.players.get(&e.uuid).cloned();
+                json!({
+                    "id": e.id,
+                    "type": entity_name(e.kind),
+                    "name": name,
+                    "pos": e.pos.map(round),
+                    "distance": round(e.dist_sq(self.body.pos).sqrt()),
+                })
+            })
+            .collect();
+        json!({
+            "pos": self.body.pos.map(round),
+            "block": [feet.x, feet.y, feet.z],
+            "yaw": self.body.yaw,
+            "pitch": self.body.pitch,
+            "dimension": self.world.dimension,
+            "on_ground": self.body.on_ground,
+            "standing_on": below,
+            "in_water": self.body.in_water,
+            "looking_at": self.looking_at().map(|(p, n)| json!({"pos": [p.x, p.y, p.z], "block": n})),
+            "online_players": self.world.players.values().collect::<Vec<_>>(),
+            "nearby": entities,
+        })
+    }
+
+    fn chat(&self, since: u64, limit: usize, filter: Option<&str>, kinds: &[String]) -> Value {
+        let filter = filter.map(str::to_lowercase);
+        let mut lines: Vec<Value> = self
+            .world
+            .chat
+            .iter()
+            .rev()
+            .filter(|l| l.seq > since)
+            .filter(|l| kinds.is_empty() || kinds.iter().any(|k| k == l.kind.name()))
+            .filter(|l| {
+                filter.as_ref().is_none_or(|f| {
+                    l.text.to_lowercase().contains(f)
+                        || l.sender.as_ref().is_some_and(|s| s.to_lowercase().contains(f))
+                })
+            })
+            .take(limit.clamp(1, MAX_CHAT))
+            .map(|l| json!({"seq": l.seq, "tick": l.tick, "kind": l.kind.name(), "type": l.via, "sender": l.sender, "text": l.text}))
+            .collect();
+        lines.reverse();
+        let last = self.world.chat.back().map_or(0, |l| l.seq);
+        json!({"lines": lines, "last_seq": last})
+    }
+}

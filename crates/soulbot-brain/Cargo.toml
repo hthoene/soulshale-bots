@@ -1,0 +1,22 @@
+[package]
+name = "soulbot-brain"
+description = "Goals, planner and skills: what a bot wants and how it gets there, tick by tick."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+soulbot-data.workspace = true
+soulbot-world.workspace = true
+soulbot-physics.workspace = true
+soulbot-path.workspace = true
+soulbot-trace.workspace = true
+soulbot-net.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

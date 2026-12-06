@@ -1,0 +1,18 @@
+[package]
+name = "soulbot-path"
+description = "A* pathfinding over blocks with walking, jumping, falling, swimming, climbing, digging and building moves."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+soulbot-data.workspace = true
+soulbot-world.workspace = true
+soulbot-net.workspace = true
+soulbot-physics.workspace = true
+
+[lints]
+workspace = true

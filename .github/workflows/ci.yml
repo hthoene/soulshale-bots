@@ -1,0 +1,31 @@
+name: CI
+
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+      - uses: Swatinem/rust-cache@v2
+      # The Vanilla server jar and the data generated from it, cached per jar version.
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/soulshale-bots
+            ~/.cache/soulshale
+          key: vanilla-data-${{ hashFiles('Cargo.lock') }}
+      - run: scripts/check.sh
