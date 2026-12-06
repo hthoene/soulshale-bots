@@ -126,7 +126,10 @@ impl Bot {
                 eye[1] + dir[1] * t,
                 eye[2] + dir[2] * t,
             );
-            let s = self.world.state(p)?;
+            // An unloaded block ends the ray: what lies behind it is not known.
+            let Some(s) = self.world.state(p) else {
+                return Some((p, "unknown"));
+            };
             (!s.is_air()).then(|| (p, block_name(s.block().0)))
         })
     }
@@ -136,7 +139,7 @@ impl Bot {
         let below = self
             .world
             .state(feet.down())
-            .map_or("unloaded", |s| block_name(s.block().0));
+            .map_or("unknown", |s| block_name(s.block().0));
         let entities: Vec<Value> = self
             .world
             .nearby_entities(24.0, |_| true)
@@ -149,6 +152,7 @@ impl Bot {
                     "type": entity_name(e.kind),
                     "name": name,
                     "pos": e.pos.map(round),
+                    "pos_age_ticks": self.world.tick.saturating_sub(e.pos_tick),
                     "distance": round(e.dist_sq(self.body.pos).sqrt()),
                 })
             })

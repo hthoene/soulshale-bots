@@ -77,7 +77,7 @@ impl GoTo {
         if self.replans > MAX_REPLANS {
             return Err("no way there".to_owned());
         }
-        let mut opts = util::path_options(ctx.world, self.dig, self.place);
+        let mut opts = util::path_options(ctx.world, ctx.keep, self.dig, self.place);
         let start = util::standing_block(ctx);
         opts.max_nodes = soulbot_path::node_budget(start, &self.goal, opts.max_nodes);
         let path = find_path(ctx.world, ctx.data, start, &self.goal, &opts);
@@ -132,8 +132,11 @@ impl GoTo {
             self.place_wait -= 1;
             return false;
         }
-        let items = util::scaffold_items();
-        match util::hold(ctx, |i| items.contains(&i)) {
+        let Some(block) = util::cheapest_scaffold(ctx.world, ctx.keep) else {
+            self.path = None;
+            return false;
+        };
+        match util::hold(ctx, |i| i == block) {
             Held::Ready => {}
             Held::Pending => return false,
             Held::Missing => {
@@ -160,11 +163,17 @@ impl GoTo {
     fn walk(&mut self, ctx: &mut Ctx<'_>, step: &Step, straight_ahead: usize) {
         let c = step.to.bottom_center();
         let b = ctx.body;
-        let (yaw, _) = soulbot_physics::look_angles(b.eye(), [c[0], b.eye()[1], c[2]]);
-        ctx.out.look = Some((yaw, 0.0));
         let dx = c[0] - b.pos[0];
         let dz = c[2] - b.pos[2];
         let horizontal = (dx * dx + dz * dz).sqrt();
+        // A step straight up or down (pillar, dig down, climb, swim up) has no direction:
+        // keep the current one rather than turning to whatever the rounding says.
+        let yaw = if horizontal > 0.3 {
+            soulbot_physics::look_angles(b.eye(), [c[0], b.eye()[1], c[2]]).0
+        } else {
+            b.yaw
+        };
+        ctx.out.look = Some((yaw, 0.0));
         ctx.out.controls.forward = if horizontal > 0.15 { 1.0 } else { 0.0 };
         let up = matches!(
             step.kind,
@@ -302,59 +311,6 @@ impl Skill for GoTo {
                 face: soulbot_net::Face::Up,
             });
         }
-    }
-}
-
-/// Keeps close to a player.
-#[derive(Debug)]
-pub struct Follow {
-    player: String,
-    distance: f64,
-    walk: Option<GoTo>,
-    replan_at: u64,
-}
-
-impl Follow {
-    pub fn new(player: impl Into<String>, distance: f64) -> Self {
-        Self {
-            player: player.into(),
-            distance,
-            walk: None,
-            replan_at: 0,
-        }
-    }
-}
-
-impl Skill for Follow {
-    fn name(&self) -> String {
-        format!("follow {}", self.player)
-    }
-
-    fn tick(&mut self, ctx: &mut Ctx<'_>) -> Status {
-        let Some(target) = ctx.world.player_entity(&self.player) else {
-            return Status::Failed(format!("{} is not in view", self.player));
-        };
-        let pos = BlockPos::containing(target.pos[0], target.pos[1] + 0.1, target.pos[2]);
-        let close = target.dist_sq(ctx.body.pos) <= self.distance * self.distance;
-        if close {
-            self.walk = None;
-            ctx.out.look_at(
-                ctx.body,
-                [target.pos[0], target.pos[1] + 1.6, target.pos[2]],
-            );
-            return Status::Running;
-        }
-        if self.walk.is_none() || ctx.tick >= self.replan_at {
-            self.walk =
-                Some(GoTo::new(PathGoal::Near(pos, self.distance), &self.player).walk_only());
-            self.replan_at = ctx.tick + 20;
-        }
-        if let Some(w) = self.walk.as_mut()
-            && w.tick(ctx) != Status::Running
-        {
-            self.walk = None;
-        }
-        Status::Running
     }
 }
 

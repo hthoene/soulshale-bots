@@ -62,6 +62,9 @@ pub enum Goal {
     Y(i32),
     /// Farther than `radius` from the position (fleeing).
     Away(BlockPos, f64),
+    /// Within `radius` blocks horizontally of the column at x/z, at any height (a target
+    /// whose height is unknown: far players, flying players).
+    Column(i32, i32, f64),
 }
 
 impl Goal {
@@ -86,6 +89,7 @@ impl Goal {
             Goal::Xz(x, z) => p.x == x && p.z == z,
             Goal::Y(y) => p.y == y,
             Goal::Away(b, r) => dist(p, b) >= r,
+            Goal::Column(x, z, r) => column_dist(p, x, z) <= r,
         }
     }
 
@@ -98,9 +102,14 @@ impl Goal {
             Goal::Xz(x, z) => f64::from((p.x - x).abs() + (p.z - z).abs()) * 0.8,
             Goal::Y(y) => f64::from((p.y - y).abs()) * 2.0,
             Goal::Away(b, r) => (r - dist(p, b)).max(0.0),
+            Goal::Column(x, z, r) => (column_dist(p, x, z) - r).max(0.0),
         };
         h * moves::WALK
     }
+}
+
+fn column_dist(p: BlockPos, x: i32, z: i32) -> f64 {
+    f64::from(p.x - x).hypot(f64::from(p.z - z))
 }
 
 fn dist(a: BlockPos, b: BlockPos) -> f64 {
@@ -276,6 +285,50 @@ pub fn can_stand(world: &impl BlockView, data: &GameData, pos: BlockPos) -> bool
     let opts = Options::default();
     let t = Terrain::new(world, data, &opts);
     t.free(pos) && t.free(pos.up()) && (t.floor(pos.down()) || t.water(pos))
+}
+
+/// Whether the bot at `feet` is shut in: walking alone (no digging, no building) gets it no
+/// farther than a few blocks (a hole, a pit, a sealed cave, a pool with steep walls).
+pub fn enclosed(world: &impl BlockView, data: &GameData, feet: BlockPos) -> bool {
+    let opts = Options {
+        can_dig: false,
+        scaffold_blocks: 0,
+        max_nodes: 800,
+        ..Options::default()
+    };
+    !find_path(world, data, feet, &Goal::Away(feet, 6.0), &opts).complete
+}
+
+/// Where to head to get out of an enclosed space, like a player: up to the rim of the
+/// walls around (the top of a hole, or the surface above a cave, by a staircase dug up or a
+/// pillar), or away from the spot when there are no walls around the feet.
+pub fn escape_goal(world: &impl BlockView, data: &GameData, feet: BlockPos) -> Goal {
+    let opts = Options::default();
+    let t = Terrain::new(world, data, &opts);
+    let mut rim = None;
+    for (dx, dz) in [
+        (-1, -1),
+        (-1, 0),
+        (-1, 1),
+        (0, -1),
+        (0, 1),
+        (1, -1),
+        (1, 0),
+        (1, 1),
+    ] {
+        // The wall next to the bot, from the feet up (solid blocks without a gap).
+        let mut y = feet.y;
+        while y < feet.y + 40 && !t.free(BlockPos::new(feet.x + dx, y, feet.z + dz)) {
+            y += 1;
+        }
+        if y > feet.y + 1 {
+            rim = rim.max(Some(y));
+        }
+    }
+    match rim {
+        Some(y) => Goal::Y(y),
+        None => Goal::Away(feet, 6.0),
+    }
 }
 
 /// The state ids that are dangerous to touch (lava, fire, magma, cactus, berries, …).

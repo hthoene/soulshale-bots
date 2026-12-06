@@ -37,6 +37,7 @@ fn plan(world: &World, want: &str, count: u32) -> Next {
         rng: &mut rng,
         tick: 1,
         out: &mut out,
+        keep: &[],
     };
     next_step(&ctx, item(want), count)
 }
@@ -133,4 +134,21 @@ fn reflex_switches_parse() {
     for k in Kind::ALL {
         assert_eq!(Kind::from_name(k.name()), Some(k));
     }
+}
+
+#[test]
+fn looking_straight_down_keeps_the_yaw() {
+    let body = Body {
+        yaw: 63.0,
+        ..Body::default()
+    };
+    let mut out = Output::default();
+    let eye = body.eye();
+    // A target right below the eyes (a pillar or a drop onto the block below): no new yaw.
+    out.look_at(&body, [eye[0] + 1e-9, eye[1] - 2.0, eye[2] - 1e-9]);
+    let (yaw, pitch) = out.look.unwrap();
+    assert!((yaw - 63.0).abs() < 1e-4, "{yaw}");
+    assert!(pitch > 80.0, "{pitch}");
+    out.look_at(&body, [eye[0] + 3.0, eye[1], eye[2]]);
+    assert!((out.look.unwrap().0 + 90.0).abs() < 1e-3);
 }

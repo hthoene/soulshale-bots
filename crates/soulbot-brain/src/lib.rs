@@ -13,8 +13,10 @@
 //! are created from JSON specs through a [`GoalRegistry`]. All randomness comes from the bot's
 //! seeded [`Rng`]; nothing reads the wall clock.
 
+pub mod chat;
 pub mod direct;
 pub mod goals;
+pub mod hunger;
 pub mod planner;
 pub mod reflex;
 pub mod skills;
@@ -117,7 +119,12 @@ pub struct Output {
 
 impl Output {
     pub fn look_at(&mut self, body: &Body, target: [f64; 3]) {
-        self.look = Some(soulbot_physics::look_angles(body.eye(), target));
+        let eye = body.eye();
+        let (yaw, pitch) = soulbot_physics::look_angles(eye, target);
+        // Straight up or down the yaw is undefined (atan2 of ~0): keep the current one
+        // instead of snapping to a fixed direction.
+        let level = (target[0] - eye[0]).hypot(target[2] - eye[2]);
+        self.look = Some((if level < 0.05 { body.yaw } else { yaw }, pitch));
     }
 
     pub fn act(&mut self, a: Action) {
@@ -139,6 +146,9 @@ pub struct Ctx<'a> {
     /// Ticks since the bot spawned.
     pub tick: u64,
     pub out: &'a mut Output,
+    /// Items the goal collects: never placed as scaffolding or thrown away (set by the
+    /// [`Brain`] from [`Goal::keeps`]).
+    pub keep: &'a [u16],
 }
 
 /// How a skill is doing.
@@ -180,6 +190,21 @@ pub trait Goal: Debug + Send {
     fn interrupt(&mut self, _ctx: &mut Ctx<'_>) -> bool {
         false
     }
+    /// Too many steps failed in a row with `reason`: true when the goal dealt with it (e.g.
+    /// dropped a chat command and went back to its main task), false ends the goal as failed.
+    fn give_up(&mut self, _reason: &str, _ctx: &mut Ctx<'_>) -> bool {
+        false
+    }
+    /// Items the goal collects: never spent as scaffolding or thrown away while it runs.
+    fn keeps(&self, _data: &GameData) -> Vec<u16> {
+        Vec::new()
+    }
+    /// What the goal has done so far, to carry on after a restart ([`Goal::resume`]).
+    fn progress(&self) -> Option<serde_json::Value> {
+        None
+    }
+    /// Continues from a [`Goal::progress`] of the same goal spec.
+    fn resume(&mut self, _progress: &serde_json::Value) {}
 }
 
 /// State of the goal as a whole.
@@ -230,6 +255,16 @@ pub struct Brain {
     pause_until: u64,
     failures: u32,
     started: u64,
+    /// The main goal while a need (hunger) runs in its place.
+    parked: Option<Box<dyn Goal>>,
+    hunger_check: u64,
+    /// An escape from a hole runs (its result is not the goal's business), and when the
+    /// next one may start.
+    recovering: bool,
+    unstuck_rest: u64,
+    /// [`Goal::keeps`], refreshed now and then.
+    keep: Vec<u16>,
+    keep_at: u64,
 }
 
 impl Brain {
@@ -247,6 +282,12 @@ impl Brain {
             pause_until: 0,
             failures: 0,
             started: 0,
+            parked: None,
+            hunger_check: 0,
+            recovering: false,
+            unstuck_rest: 0,
+            keep: Vec::new(),
+            keep_at: 0,
         }
     }
 
@@ -255,15 +296,75 @@ impl Brain {
         if let Some(mut s) = self.skill.take() {
             s.cancel(ctx);
         }
+        self.recovering = false;
         self.goal = goal;
+        self.parked = None;
         self.state = GoalState::Active;
         self.failures = 0;
+        self.keep_at = 0;
         self.started = ctx.tick;
         ctx.out.note(format!("goal: {}", self.goal.name()));
     }
 
     pub fn goal_name(&self) -> String {
-        self.goal.name()
+        match &self.parked {
+            Some(main) => format!("{} (first: {})", main.name(), self.goal.name()),
+            None => self.goal.name(),
+        }
+    }
+
+    /// The main goal (also while a need runs in its place).
+    fn main_goal(&self) -> &dyn Goal {
+        self.parked.as_deref().unwrap_or(&*self.goal)
+    }
+
+    /// The goal's progress, to resume it after a restart.
+    pub fn progress(&self) -> Option<serde_json::Value> {
+        self.main_goal().progress()
+    }
+
+    /// Continues the goal from a saved [`Brain::progress`].
+    pub fn resume(&mut self, progress: &serde_json::Value) {
+        self.parked
+            .as_mut()
+            .unwrap_or(&mut self.goal)
+            .resume(progress);
+    }
+
+    /// Hunger: a hungry bot without food gets some before it goes on with its goal.
+    fn check_needs(&mut self, ctx: &mut Ctx<'_>) {
+        if ctx.tick < self.hunger_check {
+            return;
+        }
+        self.hunger_check = ctx.tick + 100;
+        let feeds = ctx.keep.iter().any(|&i| util::safe_food_value(i) > 0)
+            || self.goal.name().starts_with("get food");
+        if self.parked.is_some()
+            || feeds
+            || !matches!(self.state, GoalState::Active)
+            || !hunger::needs_food(ctx)
+        {
+            return;
+        }
+        ctx.out.note("hungry and no food: getting food first");
+        if let Some(mut s) = self.skill.take() {
+            s.cancel(ctx);
+        }
+        self.recovering = false;
+        let need: Box<dyn Goal> = Box::new(hunger::GetFood::new(hunger::ENOUGH));
+        self.parked = Some(std::mem::replace(&mut self.goal, need));
+        self.failures = 0;
+    }
+
+    /// The need is met (or cannot be): back to the main goal. True when one was parked.
+    fn unpark(&mut self, ctx: &mut Ctx<'_>) -> bool {
+        let Some(main) = self.parked.take() else {
+            return false;
+        };
+        ctx.out.note(format!("back to {}", main.name()));
+        self.goal = main;
+        self.failures = 0;
+        true
     }
 
     /// The running skill (reflex first, then a direct action).
@@ -291,6 +392,7 @@ impl Brain {
         self.cancel_direct(ctx, &format!("replaced by {name}"));
         if let Some(mut s) = self.skill.take() {
             s.cancel(ctx);
+            self.recovering = false;
         }
         self.direct = Some(Direct {
             skill,
@@ -321,7 +423,26 @@ impl Brain {
     }
 
     pub fn tick(&mut self, ctx: &mut Ctx<'_>) {
-        self.decide(ctx);
+        if ctx.tick >= self.keep_at {
+            self.keep = self.goal.keeps(ctx.data);
+            self.keep.sort_unstable();
+            self.keep.dedup();
+            self.keep_at = ctx.tick + 20;
+        }
+        let keep = std::mem::take(&mut self.keep);
+        {
+            let mut inner = Ctx {
+                world: ctx.world,
+                body: ctx.body,
+                data: ctx.data,
+                rng: &mut *ctx.rng,
+                tick: ctx.tick,
+                out: &mut *ctx.out,
+                keep: &keep,
+            };
+            self.decide(&mut inner);
+        }
+        self.keep = keep;
         let c = &mut ctx.out.controls;
         c.sneak |= self.toggles.sneak;
         c.sprint |= self.toggles.sprint;
@@ -347,10 +468,18 @@ impl Brain {
         if ctx.tick < self.pause_until {
             return;
         }
-        if self.goal.interrupt(ctx) {
+        self.check_needs(ctx);
+        // Chat commands reach the main goal also while a need runs (and end the need).
+        let interrupted = match self.parked.as_mut() {
+            Some(main) => main.interrupt(ctx),
+            None => self.goal.interrupt(ctx),
+        };
+        if interrupted {
             if let Some(mut s) = self.skill.take() {
                 s.cancel(ctx);
             }
+            self.unpark(ctx);
+            self.recovering = false;
             self.state = GoalState::Active;
             self.failures = 0;
         }
@@ -363,6 +492,7 @@ impl Brain {
                     ctx.out.note(format!("start {}", s.name()));
                     self.skill = Some(s);
                 }
+                Plan::Done | Plan::Failed(_) if self.unpark(ctx) => return,
                 Plan::Done => {
                     ctx.out.note(format!("goal done: {}", self.goal.name()));
                     self.state = GoalState::Done { tick: ctx.tick };
@@ -396,15 +526,34 @@ impl Brain {
                     self.pause_until = ctx.tick + 3 + ctx.rng.below(12);
                 }
             }
-            self.goal.finished(&name, &status);
+            if !std::mem::take(&mut self.recovering) {
+                self.goal.finished(&name, &status);
+            }
             self.skill = None;
+            if self.failures >= 3 && ctx.tick >= self.unstuck_rest && self.stuck(ctx) {
+                ctx.out.note("shut in: getting out");
+                self.skill = Some(Box::new(skills::Unstuck::default()));
+                self.recovering = true;
+                self.unstuck_rest = ctx.tick + 600;
+                return;
+            }
             if self.failures > 40 {
-                self.state = GoalState::Failed {
-                    tick: ctx.tick,
-                    reason: "too many failed steps".to_owned(),
-                };
+                let reason = "too many failed steps";
+                if self.unpark(ctx) || self.goal.give_up(reason, ctx) {
+                    self.failures = 0;
+                } else {
+                    self.state = GoalState::Failed {
+                        tick: ctx.tick,
+                        reason: reason.to_owned(),
+                    };
+                }
             }
         }
+    }
+
+    /// Whether the bot is shut in (steps keep failing because walking leads nowhere).
+    fn stuck(&self, ctx: &Ctx<'_>) -> bool {
+        soulbot_path::enclosed(ctx.world, ctx.data, util::standing_block(ctx))
     }
 
     /// Runs the most urgent reflex; true when one ran this tick.
@@ -420,6 +569,7 @@ impl Brain {
                 }
                 if let Some(mut s) = self.skill.take() {
                     s.cancel(ctx);
+                    self.recovering = false;
                 }
                 ctx.out.note(format!("reflex {:?}", w.kind()));
                 self.reflex = Some((w.kind(), w.into_skill()));

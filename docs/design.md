@@ -64,7 +64,10 @@ The runtime turns the output into packets the way the Vanilla client does: actio
 only when something changed (`LocalPlayer.sendPosition`), and `client_tick_end`.
 
 Implemented skills: `GoTo` (path following with digging and placing, replanning when stuck),
-`Follow`, `Explore` (surface wandering and strip mining), `Retreat`, `Dig`, `MineBlock`,
+`Follow` (by sight, else by the locator bar's waypoints: block, chunk or only the direction;
+on the ground below flying players; re-plans with building, then digging, after failed paths),
+`Give`, `Unstuck` (a staircase or pillar out of holes and enclosed spaces), `Explore` (surface
+wandering and strip mining), `Retreat`, `Dig`, `MineBlock`,
 `CollectDrops`, `Place`, `PlaceNearby`, `Craft` (2×2 and 3×3 grids), `Smelt` (furnace, blast
 furnace, smoker, campfire recipes; fuel by burn time), `ChestTransfer`, `Eat`, `Fight` (see the
 README's *Combat*; the decisions that need only numbers are in `skills/combat/tactics.rs`), `Sleep`, `Respawn`, `Wait`, `Approach`, `Trade`, `Farm`,
@@ -85,6 +88,13 @@ A goal hands out the next skill whenever none is running, from the current state
 reactive, so a failed or interrupted step is simply planned again. `interrupt` lets a goal take
 over at once (chat commands). Goals are built from JSON specs by the `GoalRegistry`; a new goal
 type is one `register(name, help, factory)` call.
+
+The `chat` goal keeps its main goal object while a command runs and goes back to it when the
+command ends, fails or is stopped (it says so in chat); `give_up` lets it drop a command that
+keeps failing instead of ending the bot. A hungry bot without food parks its goal and runs the
+`food` goal first (`hunger.rs`). Goals report `keeps` (items they collect: never used as
+scaffolding) and `progress`/`resume` (finished sequence steps, mined counts, a building's
+origin), which `--state-dir` writes to disk so a restarted bot goes on where it stopped.
 
 The `obtain` goal's planner works backwards from an item: craft it from what is in the
 inventory, smelt it, mine a natural source with the right tool (obtaining the tool first),

@@ -10,6 +10,7 @@ mod act;
 mod control;
 mod human;
 pub mod perceive;
+mod progress;
 mod report;
 pub mod wait;
 
@@ -62,6 +63,8 @@ pub struct BotConfig {
     /// Commands run once after spawning, before the first decision (compare runs: `tp`,
     /// `time set`; they need operator rights).
     pub setup: Vec<String>,
+    /// Where the goal's progress is kept across restarts (none: not kept).
+    pub progress_file: Option<PathBuf>,
 }
 
 /// Where the per-tick record goes.
@@ -179,6 +182,8 @@ struct Bot {
     goal_reported: bool,
     /// Ticks left before decisions start.
     settle: u32,
+    /// The goal's progress on disk (none: not kept).
+    progress: Option<progress::ProgressFile>,
 }
 
 /// Runs a bot until it is stopped, disconnected or reaches `max_ticks`.
@@ -279,6 +284,13 @@ impl Bot {
     ) -> Result<Self, String> {
         let goal = shared.goals.create(&cfg.goal)?;
         let mut brain = Brain::new(goal);
+        let progress = cfg.progress_file.clone().map(|path| {
+            let (file, saved) = progress::ProgressFile::load(path, &cfg.goal);
+            if let Some(p) = saved {
+                brain.resume(&p);
+            }
+            file
+        });
         brain.reflexes.switches = cfg.reflexes;
         brain.humanlike = cfg.humanlike;
         let human = cfg.humanlike.then(|| Box::new(human::Human::new(cfg.seed)));
@@ -318,6 +330,7 @@ impl Bot {
             chat_logged: 0,
             goal_reported: false,
             settle: SETTLE_TICKS,
+            progress,
         })
     }
 
@@ -622,6 +635,7 @@ impl Bot {
                 rng: &mut self.rng,
                 tick: self.tick,
                 out: &mut out,
+                keep: &[],
             };
             self.brain.tick(&mut ctx);
         }
@@ -666,6 +680,11 @@ impl Bot {
             self.log("note", n.clone());
         }
         self.report_goal();
+        if self.tick.is_multiple_of(100)
+            && let Some(f) = self.progress.as_mut()
+        {
+            f.save(self.brain.progress());
+        }
         self.answer_direct();
         self.check_waiters();
         self.record(&out);
@@ -798,8 +817,12 @@ impl Bot {
             rng: &mut self.rng,
             tick: self.tick,
             out: &mut out,
+            keep: &[],
         };
         self.brain.set_goal(goal, &mut ctx);
+        if let Some(f) = self.progress.as_mut() {
+            f.set_goal(spec);
+        }
         for a in &out.actions {
             self.action(a)?;
         }

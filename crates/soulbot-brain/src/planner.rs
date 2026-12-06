@@ -50,6 +50,53 @@ pub fn next_step(ctx: &Ctx<'_>, item: u16, count: u32) -> Next {
     }
 }
 
+/// The first step towards `count` of `item` with what is known around the bot now, without
+/// exploring (`Impossible` when nothing in sight leads there).
+pub fn probe(ctx: &Ctx<'_>, item: u16, count: u32) -> Next {
+    let mut p = Planner {
+        ctx,
+        explore: false,
+        visiting: Vec::new(),
+    };
+    p.obtain(item, count, 0)
+}
+
+/// A crafting step that makes `count` of `item` from what the bot carries right now (a
+/// diamond from a diamond block), if there is one.
+pub fn craft_now(ctx: &Ctx<'_>, item: u16, count: u32) -> Option<Box<dyn Skill>> {
+    let mut p = Planner {
+        ctx,
+        explore: false,
+        visiting: Vec::new(),
+    };
+    p.craft(item, count, 0, false)
+}
+
+/// Before mining the block at `pos`: the first step towards the cheapest tool that makes it
+/// drop anything, when the bot carries none (`None`: the bot has a fitting tool or the block
+/// needs none).
+pub fn tool_first(ctx: &Ctx<'_>, pos: BlockPos) -> Option<Next> {
+    let state = soulbot_world::BlockView::state(ctx.world, pos)?;
+    let tool = crate::util::best_tool(ctx.world, ctx.data, state);
+    if is_correct_tool(ctx.data, tool, state) {
+        return None;
+    }
+    let mut p = Planner {
+        ctx,
+        explore: false,
+        visiting: Vec::new(),
+    };
+    let needed = p.tool_for(state)?;
+    match p.obtain(needed, 1, 1) {
+        Next::Impossible(_) => {
+            p.explore = true;
+            p.visiting.clear();
+            Some(p.obtain(needed, 1, 1))
+        }
+        other => Some(other),
+    }
+}
+
 /// Tool tiers from cheap to precious, for choosing which tool to make.
 const TIERS: &[&str] = &[
     "wooden_",

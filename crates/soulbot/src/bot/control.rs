@@ -24,6 +24,7 @@ impl Bot {
                 rng: &mut self.rng,
                 tick: self.tick,
                 out: &mut out,
+                keep: &[],
             };
             self.brain.order(d, &mut ctx)
         };

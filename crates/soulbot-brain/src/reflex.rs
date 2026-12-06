@@ -413,7 +413,14 @@ fn needs_torch(ctx: &Ctx<'_>) -> bool {
 }
 
 fn drops_nearby(ctx: &Ctx<'_>) -> bool {
-    ctx.world.inventory.free_slots() > 0
+    // What the bot just threw (handed to a player) stays where it is.
+    let tossed = ctx
+        .world
+        .player
+        .tossed_at
+        .is_some_and(|t| ctx.tick < t + 400);
+    !tossed
+        && ctx.world.inventory.free_slots() > 0
         && !ctx
             .world
             .nearby_entities(4.0, |e| e.name() == "item")

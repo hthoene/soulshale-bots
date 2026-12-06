@@ -26,21 +26,29 @@ const SCAFFOLD: &[&str] = &[
     "end_stone",
 ];
 
-/// Item ids of the scaffold blocks.
-pub fn scaffold_items() -> Vec<u16> {
+/// Item ids of the scaffold blocks, cheapest first, without the items the goal collects.
+pub fn scaffold_items(keep: &[u16]) -> Vec<u16> {
     SCAFFOLD
         .iter()
         .filter_map(|n| soulbot_data::item(n))
+        .filter(|i| !keep.contains(i))
         .collect()
 }
 
-pub fn scaffold_count(world: &World) -> u32 {
-    let items = scaffold_items();
+pub fn scaffold_count(world: &World, keep: &[u16]) -> u32 {
+    let items = scaffold_items(keep);
     world.inventory.count_where(|i| items.contains(&i))
 }
 
-/// Path options from what the bot carries.
-pub fn path_options(world: &World, dig: bool, place: bool) -> Options {
+/// The cheapest scaffold block the bot carries.
+pub fn cheapest_scaffold(world: &World, keep: &[u16]) -> Option<u16> {
+    scaffold_items(keep)
+        .into_iter()
+        .find(|&i| world.inventory.count(i) > 0)
+}
+
+/// Path options from what the bot carries (`keep`: items not to build with).
+pub fn path_options(world: &World, keep: &[u16], dig: bool, place: bool) -> Options {
     let mut tools: Vec<u16> = world
         .inventory
         .storage_slots()
@@ -53,7 +61,11 @@ pub fn path_options(world: &World, dig: bool, place: bool) -> Options {
     Options {
         tools,
         can_dig: dig,
-        scaffold_blocks: if place { scaffold_count(world) } else { 0 },
+        scaffold_blocks: if place {
+            scaffold_count(world, keep)
+        } else {
+            0
+        },
         // Falling 3 blocks is free; each further block costs a heart.
         max_drop: if health > 14.0 { 4 } else { 3 },
         max_nodes: 20_000,

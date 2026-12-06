@@ -132,3 +132,33 @@ fn search_is_deterministic() {
     );
     assert_eq!(a, b);
 }
+
+#[test]
+fn digs_stairs_out_of_a_deep_hole_without_blocks() {
+    let data = GameData::load().unwrap();
+    let mut w = world();
+    // A 1x1 hole six blocks deep in stone; nothing to build with.
+    for y in -6..0 {
+        w.blocks.insert(BlockPos::new(0, y, 0), state("air"));
+    }
+    let feet = BlockPos::new(0, -6, 0);
+    assert!(enclosed(&w, &data, feet));
+    let goal = escape_goal(&w, &data, feet);
+    assert_eq!(goal, Goal::Y(0));
+    let p = find_path(
+        &w,
+        &data,
+        feet,
+        &goal,
+        &Options {
+            scaffold_blocks: 0,
+            ..Options::default()
+        },
+    );
+    assert!(p.complete, "{p:?}");
+    assert!(p.steps.iter().any(|s| !s.breaks.is_empty()));
+    assert!(p.steps.iter().all(|s| s.place.is_none()));
+    assert_eq!(p.steps.last().map(|s| s.to.y), Some(0));
+    // Out on flat ground nothing is enclosed.
+    assert!(!enclosed(&world(), &data, BlockPos::new(0, 0, 0)));
+}
