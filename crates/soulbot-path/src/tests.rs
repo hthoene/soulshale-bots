@@ -162,3 +162,99 @@ fn digs_stairs_out_of_a_deep_hole_without_blocks() {
     // Out on flat ground nothing is enclosed.
     assert!(!enclosed(&world(), &data, BlockPos::new(0, 0, 0)));
 }
+
+/// A pool of water at y = 0 (x and z in -3..=3) in a wall two blocks high (y = 0 and 1):
+/// one block more than a swimmer can jump out of.
+fn high_bank_pool() -> Test {
+    let mut w = world();
+    for x in -4i32..=4 {
+        for z in -4i32..=4 {
+            let edge = x.abs() == 4 || z.abs() == 4;
+            let (feet, head) = if edge {
+                ("dirt", "dirt")
+            } else {
+                ("water", "air")
+            };
+            w.blocks.insert(BlockPos::new(x, 0, z), state(feet));
+            w.blocks.insert(BlockPos::new(x, 1, z), state(head));
+        }
+    }
+    w
+}
+
+/// Every move out of the water is one a Vanilla swimmer can make: up onto a block whose top
+/// is at most one above the water's block, standing on the bank, a placed step or a dug one.
+fn exits_are_possible(w: &Test, start: BlockPos, p: &Path) {
+    let mut from = start;
+    for s in &p.steps {
+        let water = w.state(from).is_some_and(moves::is_water);
+        if water && s.to.y > from.y {
+            assert!(s.to.y == from.y + 1, "{from} -> {:?}", s);
+            if s.kind != MoveKind::SwimUp {
+                let floor = w.state(s.to.down()).is_some_and(standable);
+                assert!(floor || s.place == Some(s.to.down()), "{from} -> {:?}", s);
+            }
+        }
+        if s.kind == MoveKind::SwimUp {
+            assert!(w.state(s.to).is_some_and(moves::is_water), "{:?}", s);
+        }
+        from = s.to;
+    }
+}
+
+#[test]
+fn a_bank_too_high_is_never_jumped_out_of() {
+    let data = GameData::load().unwrap();
+    let w = high_bank_pool();
+    let start = BlockPos::new(0, 0, 0);
+    let goal = Goal::Block(BlockPos::new(8, 0, 0));
+    let walk = Options {
+        can_dig: false,
+        scaffold_blocks: 0,
+        ..Options::default()
+    };
+    // Without digging or building there is no way out (and no plan pretends there is one).
+    let p = find_path(&w, &data, start, &goal, &walk);
+    assert!(!p.complete, "{p:?}");
+    assert!(p.steps.iter().all(|s| s.to.y <= 0), "{p:?}");
+    exits_are_possible(&w, start, &p);
+    assert!(enclosed(&w, &data, start));
+    // Next to the bank the way out is up to its top.
+    let shore = BlockPos::new(3, 0, 0);
+    assert_eq!(escape_goal(&w, &data, shore), Goal::Y(2));
+
+    // A low place in the bank: the swimmer swims along to it.
+    let mut low = high_bank_pool();
+    low.blocks.insert(BlockPos::new(4, 1, 2), state("air"));
+    let p = find_path(&low, &data, start, &goal, &walk);
+    assert!(p.complete, "{p:?}");
+    assert!(
+        p.steps.iter().any(|s| s.to == BlockPos::new(4, 1, 2)),
+        "{p:?}"
+    );
+    exits_are_possible(&low, start, &p);
+
+    // With blocks: a step placed into the water, against a solid face.
+    let build = Options {
+        can_dig: false,
+        scaffold_blocks: 16,
+        ..Options::default()
+    };
+    let p = find_path(&w, &data, start, &goal, &build);
+    assert!(p.complete, "{p:?}");
+    let placed = p.steps.iter().find_map(|s| s.place).expect("a placed step");
+    assert!(w.state(placed).is_some_and(moves::is_water), "{placed}");
+    exits_are_possible(&w, start, &p);
+
+    // With a shovel and nothing to build with: a step dug into the bank.
+    let dig = Options {
+        tools: vec![soulbot_data::item("wooden_shovel").unwrap()],
+        scaffold_blocks: 0,
+        ..Options::default()
+    };
+    let p = find_path(&w, &data, start, &goal, &dig);
+    assert!(p.complete, "{p:?}");
+    assert!(p.steps.iter().any(|s| !s.breaks.is_empty()), "{p:?}");
+    assert!(p.steps.iter().all(|s| s.place.is_none()));
+    exits_are_possible(&w, start, &p);
+}

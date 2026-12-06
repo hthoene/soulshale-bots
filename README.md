@@ -64,6 +64,7 @@ spawn (`--reflexes`, `reflexes` of `spawn_bot`) and while the bot runs (`set_ref
 |---|---|
 | `respawn` | Respawns after death. |
 | `lava` | Gets out of lava. |
+| `seal` | Water pours into its tunnel or cave: places its cheapest spare block into the source (or the hole it pours through) instead of working on against the current. Not in open water. |
 | `air` | Swims up for air. |
 | `creeper` | Runs from hissing creepers (and from any creeper when it will not fight it). |
 | `shelter` | Last resort when a fight is clearly lost and there is nowhere to get away to: only when the hole is closed before the nearest melee mob gets there, digs three blocks down, closes the hole above with its cheapest block, eats while it waits and climbs out when the danger is gone (still weak: nothing within 32 blocks) or day comes. Never just because it is night. |
@@ -132,7 +133,7 @@ Every operation is a method with JSON parameters, the same over every transport:
 | `run_command` | `bot`, `command` (`msg Alex hi`, `/tell`, any command) | |
 | `suggest` | `bot`, `text` | the server's tab completions |
 | `read_chat` | `bot`, `since?`, `limit?`, `filter?`, `kinds?` | player chat (with its chat type: `chat`, `msg_command_incoming`, `say_command`, …), system messages, action bar, titles; rendered in English, plugin and disguised chat included |
-| `subscribe` | `bot?`, `kinds?`, `contains?` | a stream of log events (chat, goal results, deaths, notes) |
+| `subscribe` | `bot?`, `kinds?`, `contains?` | a stream of log events (chat, goal results, deaths, notes, decisions: goal and skill changes, reflexes and getting unstuck, each with its reason) |
 | `stop` | `bot` (`*` = all) | |
 | `run_compare` | `a`, `b`, `goal`, `seed`, `ticks`, `setup?`, `tolerance?`, `out_dir?` | the first divergent tick |
 | `set_reflexes` | `bot` (`*` = all), `reflexes` (switch spec) | the reflexes that are on |

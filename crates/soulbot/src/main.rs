@@ -405,7 +405,10 @@ async fn run_bots(
             Err(tokio::sync::broadcast::error::RecvError::Closed) => return Ok(()),
         };
         let kind = event.get("kind").and_then(Value::as_str).unwrap_or("");
-        let important = matches!(kind, "goal" | "ended" | "death" | "spawned" | "joined");
+        let important = matches!(
+            kind,
+            "goal" | "ended" | "death" | "spawned" | "joined" | "decision"
+        );
         if !quiet || important {
             print_event(&event);
         }

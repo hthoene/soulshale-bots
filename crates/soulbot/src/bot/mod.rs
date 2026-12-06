@@ -745,6 +745,9 @@ impl Bot {
         for n in &out.notes {
             self.log("note", n.clone());
         }
+        for d in &out.decisions {
+            self.log("decision", d.clone());
+        }
         self.report_goal();
         if self.tick.is_multiple_of(100)
             && let Some(f) = self.progress.as_mut()
@@ -898,6 +901,9 @@ impl Bot {
         }
         for n in &out.notes {
             self.log("note", n.clone());
+        }
+        for d in &out.decisions {
+            self.log("decision", d.clone());
         }
         Ok(self.brain.goal_name())
     }

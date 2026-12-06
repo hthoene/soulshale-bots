@@ -10,9 +10,14 @@ use super::dig::Digger;
 use crate::util::{self, Held};
 use crate::{Action, Ctx, Skill, Status};
 
-/// Ticks without reaching the next step before the path is planned again.
+/// Ticks without getting closer to the next step before the path is planned again, around
+/// that step.
 const STUCK_TICKS: u32 = 60;
 const MAX_REPLANS: u32 = 12;
+/// Closer by this much (blocks) counts as progress (bobbing in water is not).
+const PROGRESS: f64 = 0.2;
+/// Failed moves remembered, so a new plan tries another way.
+const MAX_AVOID: usize = 32;
 
 /// Walks to a goal along a path, digging and placing blocks where the path says so.
 #[derive(Debug)]
@@ -26,7 +31,12 @@ pub struct GoTo {
     index: usize,
     replans: u32,
     stuck: u32,
-    last_feet: BlockPos,
+    /// Closest the bot came to the current step.
+    best: f64,
+    /// Where the current plan started.
+    start: BlockPos,
+    /// Moves that made no progress: planned around from now on.
+    avoid: Vec<(BlockPos, BlockPos)>,
     digger: Option<Digger>,
     place_wait: u32,
 }
@@ -43,7 +53,9 @@ impl GoTo {
             index: 0,
             replans: 0,
             stuck: 0,
-            last_feet: BlockPos::default(),
+            best: f64::INFINITY,
+            start: BlockPos::default(),
+            avoid: Vec::new(),
             digger: None,
             place_wait: 0,
         }
@@ -80,10 +92,12 @@ impl GoTo {
         let mut opts = util::path_options(ctx.world, ctx.keep, self.dig, self.place);
         let start = util::standing_block(ctx);
         opts.max_nodes = soulbot_path::node_budget(start, &self.goal, opts.max_nodes);
+        opts.avoid.clone_from(&self.avoid);
         let path = find_path(ctx.world, ctx.data, start, &self.goal, &opts);
         if path.steps.is_empty() && !path.complete {
             return Err(format!("no path from {start} ({} nodes)", path.expanded));
         }
+        self.explain_water(ctx, start, &path);
         ctx.out.note(format!(
             "path {} steps, {} nodes{}",
             path.steps.len(),
@@ -93,11 +107,48 @@ impl GoTo {
         self.path = Some(path);
         self.index = 0;
         self.stuck = 0;
+        self.best = f64::INFINITY;
+        self.start = start;
         Ok(())
     }
 
+    /// Logs why a path goes into water, so it can be traced later: a player swims only when
+    /// it is needed or clearly the shorter way.
+    fn explain_water(&self, ctx: &mut Ctx<'_>, start: BlockPos, path: &Path) {
+        let water = |p: BlockPos| ctx.world.state(p).is_some_and(soulbot_path::is_water);
+        let swim = path.steps.iter().filter(|s| water(s.to)).count();
+        if swim == 0 {
+            return;
+        }
+        let into = match path.steps.iter().find(|s| water(s.to)) {
+            Some(s) if !water(start) => format!(", into the water at {}", s.to),
+            _ => String::new(),
+        };
+        ctx.out.decide(format!(
+            "goto {}: path swims {swim} of {} blocks{into} (no cheaper dry way)",
+            self.label,
+            path.steps.len(),
+        ));
+    }
+
+    /// No progress towards `step` for a while: plan again around this move.
+    fn give_up_step(&mut self, ctx: &mut Ctx<'_>, from: BlockPos, step: &Step) {
+        ctx.out.decide(format!(
+            "goto {}: no progress from {from} to {} ({:?}) for {} s, trying another way",
+            self.label,
+            step.to,
+            step.kind,
+            STUCK_TICKS / 20
+        ));
+        if self.avoid.len() >= MAX_AVOID {
+            self.avoid.remove(0);
+        }
+        self.avoid.push((from, step.to));
+        self.path = None;
+    }
+
     fn step_done(&self, ctx: &Ctx<'_>, step: &Step) -> bool {
-        let feet = ctx.world.feet();
+        let feet = util::feet_block(ctx);
         if feet != step.to {
             return false;
         }
@@ -149,7 +200,8 @@ impl GoTo {
             return false;
         };
         ctx.out.look_at(ctx.body, util::face_center(support, face));
-        ctx.out.controls.sneak = step.kind != MoveKind::Pillar;
+        // Sneaking keeps the bot on the edge of a bridge; in water it would sink.
+        ctx.out.controls.sneak = step.kind != MoveKind::Pillar && !ctx.body.in_water;
         ctx.out.act(Action::UseOn {
             hand: soulbot_net::out::Hand::Main,
             pos: support,
@@ -179,10 +231,10 @@ impl GoTo {
             step.kind,
             MoveKind::Ascend | MoveKind::ClimbUp | MoveKind::SwimUp | MoveKind::Pillar
         );
-        if up
-            || (b.horizontal_collision && b.on_ground)
-            || (b.in_water && !matches!(step.kind, MoveKind::SwimDown))
-        {
+        // In water, jump keeps the swimmer up; a step to a lower block (swimming down, a
+        // deeper neighbour) needs it released, else the bot bobs at the surface.
+        let lower = step.to.y < util::feet_block(ctx).y;
+        if up || (b.horizontal_collision && b.on_ground) || (b.in_water && !lower) {
             ctx.out.controls.jump = true;
         }
         if matches!(step.kind, MoveKind::ClimbDown) {
@@ -202,11 +254,13 @@ impl Skill for GoTo {
     }
 
     fn tick(&mut self, ctx: &mut Ctx<'_>) -> Status {
-        let feet = ctx.world.feet();
+        let feet = util::feet_block(ctx);
         if self.goal.reached(feet) && (ctx.body.on_ground || ctx.body.in_water) {
             return Status::Done;
         }
         if let Some(d) = self.digger.as_mut() {
+            // Digging is progress: the time it takes does not count as stuck.
+            self.stuck = 0;
             match d.tick(ctx) {
                 Status::Running => return Status::Running,
                 Status::Done => self.digger = None,
@@ -242,6 +296,7 @@ impl Skill for GoTo {
         if self.step_done(ctx, step) {
             self.index += 1;
             self.stuck = 0;
+            self.best = f64::INFINITY;
             return Status::Running;
         }
         // Skip ahead when the bot already stands on a later step (falls, shortcuts).
@@ -252,18 +307,30 @@ impl Skill for GoTo {
             .position(|s| s.to == feet)
         {
             self.index += k + 1;
+            self.stuck = 0;
+            self.best = f64::INFINITY;
             return Status::Running;
         }
-        if feet == self.last_feet {
+        let from = if self.index == 0 {
+            self.start
+        } else {
+            path.steps.get(self.index - 1).map_or(feet, |s| s.to)
+        };
+        // Progress is getting closer to the step, not just moving (a swimmer bobbing against
+        // a bank too high, a bot pushed back by a current or stuck on a fence edge moves
+        // without getting anywhere).
+        let c = step.to.bottom_center();
+        let p = ctx.body.pos;
+        let d = ((c[0] - p[0]).powi(2) + (c[1] - p[1]).powi(2) + (c[2] - p[2]).powi(2)).sqrt();
+        if d + PROGRESS < self.best {
+            self.best = d;
+            self.stuck = 0;
+        } else {
             self.stuck += 1;
             if self.stuck > STUCK_TICKS {
-                ctx.out.note("stuck, planning again");
-                self.path = None;
+                self.give_up_step(ctx, from, step);
                 return Status::Running;
             }
-        } else {
-            self.last_feet = feet;
-            self.stuck = 0;
         }
         // Dig what is in the way.
         for &b in &step.breaks {
@@ -276,11 +343,6 @@ impl Skill for GoTo {
                 return Status::Running;
             }
         }
-        let from = if self.index == 0 {
-            feet
-        } else {
-            path.steps.get(self.index - 1).map_or(feet, |s| s.to)
-        };
         if !self.place_block(ctx, step) {
             return Status::Running;
         }

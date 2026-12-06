@@ -17,6 +17,13 @@ const PLACE: f64 = 10.0;
 const DIG_OVERHEAD: f64 = 4.0;
 /// Extra cost near lava or of standing in water, to keep away when there is another way.
 const DANGER: f64 = 40.0;
+/// Extra cost of going into water from land: a player swims only when it is clearly the
+/// shorter way (getting out again is slow, and not every bank can be climbed).
+const ENTER_WATER: f64 = 2.0 * WALK;
+/// Extra cost of digging a block next to water: it floods the way.
+const FLOOD: f64 = 60.0;
+/// Digging is five times slower while not standing on the ground (floating in water).
+const AFLOAT_DIG: f64 = 5.0;
 
 /// Whether the state has no collision (the player can be inside it).
 pub fn passable(s: BlockState) -> bool {
@@ -53,7 +60,8 @@ pub fn hazard(data: &GameData, s: BlockState) -> bool {
         )
 }
 
-fn is_water(s: BlockState) -> bool {
+/// Whether the state holds water (source or flowing; waterlogged blocks too).
+pub fn is_water(s: BlockState) -> bool {
     let f = s.fluid_state();
     !f.is_empty()
         && soulbot_data::tables::registry::FLUID
@@ -158,6 +166,13 @@ impl<'a, W: BlockView> Terrain<'a, W> {
         if self.state(p.up()).is_some_and(is_water) || self.state(p.up()).is_some_and(is_lava) {
             return None;
         }
+        // Water beside the block pours into the opening.
+        if [(1, 0), (-1, 0), (0, 1), (0, -1)]
+            .iter()
+            .any(|&(x, z)| self.water(p.offset(x, 0, z)))
+        {
+            cost += FLOOD;
+        }
         Some(cost)
     }
 
@@ -186,6 +201,15 @@ impl<'a, W: BlockView> Terrain<'a, W> {
         c
     }
 
+    /// Extra cost of a move from `from` into `to`: going into water from land.
+    fn enter(&self, from: BlockPos, to: BlockPos) -> f64 {
+        if self.water(to) && !self.water(from) {
+            ENTER_WATER
+        } else {
+            0.0
+        }
+    }
+
     /// Whether the feet at `p` are supported: a floor, water, or a ladder.
     fn supported(&self, p: BlockPos) -> bool {
         self.floor(p.down()) || self.water(p) || self.climbable(p)
@@ -210,7 +234,7 @@ impl<'a, W: BlockView> Terrain<'a, W> {
             return;
         };
         let mut place = None;
-        let mut cost = WALK + dig + self.stand_penalty(to);
+        let mut cost = WALK + dig + self.stand_penalty(to) + self.enter(from, to);
         if !self.supported(to) {
             // Bridge: place the floor against the block we stand on.
             let floor = to.down();
@@ -251,28 +275,66 @@ impl<'a, W: BlockView> Terrain<'a, W> {
                 breaks: Vec::new(),
                 place: None,
             },
-            DIAGONAL + self.stand_penalty(to),
+            DIAGONAL + self.stand_penalty(to) + self.enter(from, to),
         ));
     }
 
+    /// One block up onto the neighbour. Out of water this is Vanilla's exit jump: it only
+    /// clears a bank whose top is at most one block above the water's block, so a higher
+    /// bank needs a step first: dug into it (`to` is cleared) or, from water, a block placed
+    /// into the water or air beside the bot.
     fn ascend(&self, from: BlockPos, dx: i32, dz: i32, out: &mut Vec<(Step, f64)>) {
         let to = from.offset(dx, 1, dz);
+        let afloat = self.water(from) && !self.floor(from.down());
+        let mut place = None;
+        let mut cost = WALK + JUMP_EXTRA;
         if !self.floor(to.down()) {
-            return;
+            if !self.can_step_on(from, to.down()) {
+                return;
+            }
+            place = Some(to.down());
+            cost += PLACE;
         }
         let mut breaks = Vec::new();
         let Some(dig) = self.clear(&[from.up().up(), to.up(), to], &mut breaks) else {
             return;
         };
+        let dig = if afloat { dig * AFLOAT_DIG } else { dig };
         out.push((
             Step {
                 to,
                 kind: MoveKind::Ascend,
                 breaks,
-                place: None,
+                place,
             },
-            WALK + JUMP_EXTRA + dig + self.stand_penalty(to),
+            cost + dig + self.stand_penalty(to),
         ));
+    }
+
+    /// Whether a step can be placed at `p` to climb out of the water at `from`: blocks to
+    /// spare, `p` free of collision (water or air, never lava) and a solid face to place
+    /// against (no placing into the air).
+    fn can_step_on(&self, from: BlockPos, p: BlockPos) -> bool {
+        if self.opts.scaffold_blocks == 0 || !self.water(from) {
+            return false;
+        }
+        if !self.state(p).is_some_and(|s| passable(s) && !is_lava(s)) {
+            return false;
+        }
+        [
+            (0, -1, 0),
+            (1, 0, 0),
+            (-1, 0, 0),
+            (0, 0, 1),
+            (0, 0, -1),
+            (0, 1, 0),
+        ]
+        .iter()
+        .any(|&(x, y, z)| {
+            self.state(p.offset(x, y, z)).is_some_and(|s| {
+                !passable(s) && s.fluid_state().is_empty() && !hazard(self.data, s)
+            })
+        })
     }
 
     fn descend(&self, from: BlockPos, dx: i32, dz: i32, out: &mut Vec<(Step, f64)>) {
@@ -298,7 +360,7 @@ impl<'a, W: BlockView> Terrain<'a, W> {
                         breaks,
                         place: None,
                     },
-                    WALK + dig + f64::from(drop) + self.stand_penalty(p),
+                    WALK + dig + f64::from(drop) + self.stand_penalty(p) + self.enter(from, p),
                 ));
                 return;
             }
@@ -349,10 +411,9 @@ impl<'a, W: BlockView> Terrain<'a, W> {
     fn vertical(&self, from: BlockPos, out: &mut Vec<(Step, f64)>) {
         let up = from.up();
         let down = from.down();
-        if self.water(from)
-            && (self.free(up.up()) || self.water(up.up()))
-            && (self.free(up) || self.water(up))
-        {
+        // Only up through water: the air above the surface is no place to stand, and a
+        // swimmer cannot rise out of the water to jump from there.
+        if self.water(from) && self.water(up) && (self.free(up.up()) || self.water(up.up())) {
             out.push((step(up, MoveKind::SwimUp), SWIM));
         }
         if self.water(down) {
