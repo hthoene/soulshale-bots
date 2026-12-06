@@ -38,6 +38,7 @@ fn plan(world: &World, want: &str, count: u32) -> Next {
         tick: 1,
         out: &mut out,
         keep: &[],
+        head: None,
     };
     next_step(&ctx, item(want), count)
 }

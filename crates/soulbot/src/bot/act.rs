@@ -163,11 +163,15 @@ impl Bot {
     /// `player_input` when the keys change, sprint commands when sprinting changes.
     pub(super) fn send_input(&mut self, o: &Output) -> Result<(), String> {
         let c = &o.controls;
+        let (forward, strafe) = match self.human.as_ref().and_then(|h| h.shown()) {
+            Some(head) => super::human::keys_for_head(c.forward, c.strafe, self.body.yaw, head[0]),
+            None => (c.forward, c.strafe),
+        };
         let keys = Keys {
-            forward: c.forward > 0.0,
-            backward: c.forward < 0.0,
-            left: c.strafe > 0.0,
-            right: c.strafe < 0.0,
+            forward: forward > 0.0,
+            backward: forward < 0.0,
+            left: strafe > 0.0,
+            right: strafe < 0.0,
             jump: c.jump,
             shift: c.sneak,
             sprint: c.sprint,

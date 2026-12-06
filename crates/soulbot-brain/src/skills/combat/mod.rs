@@ -21,6 +21,12 @@ use super::movement::GoTo;
 use crate::util::{self, Held};
 use crate::{Action, Ctx, Skill, Status};
 
+/// Humanlike reaction after a ready attack, in ticks (recordings of players: a sword
+/// hit follows the previous one after 14 ticks in the median, cooldown 12.5).
+const REACTION: [u64; 8] = [0, 1, 1, 1, 2, 2, 3, 5];
+/// A humanlike bot hits when its head points this close (degrees) to the target.
+const AIM_ATTACK_DEGREES: f32 = 20.0;
+
 /// Neutral mobs that fight once angry (their aggressive flag is set).
 const NEUTRAL: &[&str] = &[
     "enderman",
@@ -124,6 +130,9 @@ pub struct Fight {
     calm: u32,
     evade: Option<Retreat>,
     leave_until: u64,
+    /// Humanlike: the tick the click follows a ready attack (reaction time).
+    react_at: Option<u64>,
+    aim_wait: u32,
 }
 
 impl Fight {
@@ -153,6 +162,8 @@ impl Fight {
             calm: 0,
             evade: None,
             leave_until: 0,
+            react_at: None,
+            aim_wait: 0,
         }
     }
 
@@ -534,7 +545,18 @@ impl Fight {
                 body.sprinting,
             );
             let wait_crit = can_crit && airborne && !crit && reach < REACH - 0.2;
-            if !wait_crit {
+            // Players click a moment after the cooldown is over, once the crosshair is on.
+            let reacting = ctx.head.is_some() && {
+                let at = *self.react_at.get_or_insert_with(|| {
+                    ctx.tick + REACTION[usize::try_from(ctx.rng.below(8)).unwrap_or(0)]
+                });
+                ctx.tick < at
+            };
+            if !wait_crit
+                && !reacting
+                && util::aim_first(ctx, AIM_ATTACK_DEGREES, &mut self.aim_wait)
+            {
+                self.react_at = None;
                 ctx.out.act(Action::Attack(victim));
                 self.last_attack = ctx.tick;
                 self.hits += 1;

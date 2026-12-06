@@ -74,11 +74,15 @@ A switch spec is `true`/`false` (all), names that are on (`respawn,eat` or `["re
 or changes (`-fight,-flee`, `all,-fight`, `{"fight": false}`). `--no-reflexes` turns them all off.
 
 **Humanlike** (on by default): to someone watching, a bot moves like a player. The head turns
-smoothly towards what the bot looks at, follows the walking direction and glances at players,
-mobs and sounds nearby when idle; the arm swings while digging; long straight sprints become
-sprint-jumps; the bot crouches when it places blocks at an edge, pauses briefly between steps
-and answers in chat after a short typing delay. The head only changes what others see: the
-body moves where the brain steers it. Everything comes from the seed. `--no-humanlike`,
+like a hand on a mouse (speeding up and slowing down, big turns a little short with a small
+correction), looks first and clicks then (digging, placing, hitting a moment after the
+cooldown), looks a little down or at the ground ahead while walking with a glance aside now and
+then, and glances at players, mobs and sounds nearby when idle; the movement keys it sends match
+where its head looks; the arm swings while digging; straight sprints become sprint-jumps; the
+bot crouches when it places blocks at an edge, rests between steps (mostly briefly, sometimes
+longer) and answers in chat after a short typing delay. The numbers come from anonymous
+statistics of real players in survival. The head only changes what others see: the body moves
+where the brain steers it. Everything comes from the seed. `--no-humanlike`,
 `humanlike: false` at spawn or `set_humanlike` turn it off; compare runs always run without it.
 
 `soulbot goals` lists the goal types with their parameters.
