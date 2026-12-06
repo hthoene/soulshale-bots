@@ -12,7 +12,7 @@ pub mod event;
 pub mod out;
 
 pub use conn::{ConnectOptions, Connection, Session};
-pub use event::{ChatKind, Event, MerchantOffer};
+pub use event::{ChatKind, Event, Locator, MerchantOffer};
 pub use soulshale_protocol::item::ItemStack;
 pub use soulshale_protocol::types::Uuid;
 

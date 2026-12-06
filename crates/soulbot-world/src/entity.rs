@@ -10,6 +10,8 @@ pub struct Entity {
     /// Entity type id.
     pub kind: u16,
     pub pos: [f64; 3],
+    /// The bot tick of the last position the server sent (older positions may be stale).
+    pub pos_tick: u64,
     pub velocity: [f64; 3],
     /// The stack of an item entity.
     pub item: Option<ItemStack>,

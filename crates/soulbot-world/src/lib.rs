@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use soulbot_data::{BlockState, GameData};
 use soulbot_net::event::Spawn;
-use soulbot_net::{BlockPos, ChatKind, Event, Session};
+use soulbot_net::{BlockPos, ChatKind, Event, Locator, Session};
 
 pub use chunk::{Chunk, Section, SectionPool};
 pub use entity::Entity;
@@ -63,6 +63,8 @@ pub struct Player {
     pub spawned: bool,
     /// The entity that last hurt the player (-1: none, e.g. a fall) and the tick.
     pub attacker: Option<(i32, u64)>,
+    /// The tick the bot last threw items away (it does not pick them up again at once).
+    pub tossed_at: Option<u64>,
 }
 
 /// Everything a bot knows.
@@ -95,6 +97,8 @@ pub struct World {
     pub last_sound: Option<([f64; 3], u64)>,
     /// Players in the tab list: uuid → name.
     pub players: HashMap<u128, String>,
+    /// Where the locator bar shows players: uuid → locator.
+    pub waypoints: HashMap<u128, Locator>,
 }
 
 impl World {
@@ -126,6 +130,7 @@ impl World {
             last_death_message: None,
             last_sound: None,
             players: HashMap::new(),
+            waypoints: HashMap::new(),
         }
     }
 
@@ -158,6 +163,7 @@ impl World {
         self.player.game_mode = spawn.game_mode;
         self.chunks.clear();
         self.entities.clear();
+        self.waypoints.clear();
         self.menu = None;
     }
 
@@ -256,8 +262,17 @@ impl World {
             Event::PlayerRemove(list) => {
                 for uuid in list {
                     self.players.remove(uuid);
+                    self.waypoints.remove(uuid);
                 }
             }
+            Event::Waypoint { uuid, target } => match target {
+                Some(t) => {
+                    self.waypoints.insert(*uuid, *t);
+                }
+                None => {
+                    self.waypoints.remove(uuid);
+                }
+            },
             Event::Death { message } => {
                 self.player.dead = true;
                 let data = Arc::clone(&self.data);
@@ -329,6 +344,7 @@ impl World {
                         uuid: *uuid,
                         kind: *kind,
                         pos: *pos,
+                        pos_tick: self.tick,
                         velocity: [0.0; 3],
                         item: None,
                         pose: 0,
@@ -346,11 +362,13 @@ impl World {
                     for (p, d) in e.pos.iter_mut().zip(delta) {
                         *p += d;
                     }
+                    e.pos_tick = self.tick;
                 }
             }
             Event::EntityAt { id, pos } => {
                 if let Some(e) = self.entities.get_mut(id) {
                     e.pos = *pos;
+                    e.pos_tick = self.tick;
                 }
             }
             Event::RemoveEntities(ids) => {
@@ -648,13 +666,17 @@ impl World {
         out
     }
 
-    /// The entity of the player called `name`, if it is in view.
-    pub fn player_entity(&self, name: &str) -> Option<&Entity> {
-        let uuid = self
-            .players
+    /// The UUID of the player called `name`, if it is in the tab list.
+    pub fn player_uuid(&self, name: &str) -> Option<u128> {
+        self.players
             .iter()
             .find(|(_, n)| n.eq_ignore_ascii_case(name))
-            .map(|(u, _)| *u)?;
+            .map(|(u, _)| *u)
+    }
+
+    /// The entity of the player called `name`, if it is in view.
+    pub fn player_entity(&self, name: &str) -> Option<&Entity> {
+        let uuid = self.player_uuid(name)?;
         self.entities.values().find(|e| e.uuid == uuid)
     }
 

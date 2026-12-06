@@ -93,6 +93,7 @@ pub async fn run(shared: &bot::Shared, spec: &CompareSpec) -> Result<Value, Stri
         humanlike: false,
         record: Record::Memory,
         max_ticks: Some(spec.ticks),
+        progress_file: None,
         delay: Duration::ZERO,
         setup: spec.setup.clone(),
     };

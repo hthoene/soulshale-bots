@@ -22,6 +22,9 @@ impl Bot {
     }
 
     pub(super) fn action(&mut self, a: &Action) -> Result<(), String> {
+        if matches!(a, Action::DropOne | Action::DropStack) {
+            self.world.player.tossed_at = Some(self.tick);
+        }
         let body = match a {
             Action::Dig { action, pos, face } => {
                 let seq = match action {
@@ -104,7 +107,22 @@ impl Bot {
                 out::command_suggestion(self.suggest_id, t)
             }
         };
-        self.conn.queue_body(&body.0)
+        self.conn.queue_body(&body.0)?;
+        // The arm swings after a hit, the first touch of a block and a use on a block, as
+        // the Vanilla client sends it (others see the animation).
+        let swings = matches!(
+            a,
+            Action::Attack(_)
+                | Action::UseOn { .. }
+                | Action::Dig {
+                    action: DigAction::Start,
+                    ..
+                }
+        );
+        if swings {
+            self.conn.queue_body(&out::punch().0)?;
+        }
+        Ok(())
     }
 
     /// A click without predicted slot changes: the server answers with the real contents,

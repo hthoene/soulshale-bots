@@ -73,6 +73,26 @@ impl From<&SpawnInfo> for Spawn {
     }
 }
 
+/// Where the locator bar shows another player, as precise as the server tells.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Locator {
+    /// The block the player is in (its chunk is in the bot's view).
+    Block(BlockPos),
+    /// The chunk the player is in (farther away).
+    Chunk(i32, i32),
+    /// Only the direction, as Vanilla's azimuth angle in radians (very far away).
+    Azimuth(f32),
+}
+
+impl Locator {
+    /// The horizontal unit direction from the receiver towards the player of an azimuth
+    /// (Vanilla: `atan2` of the receiver-to-source vector rotated clockwise by 90°).
+    pub fn azimuth_direction(angle: f32) -> [f64; 2] {
+        let a = f64::from(angle);
+        [-a.sin(), a.cos()]
+    }
+}
+
 /// A decoded clientbound play packet.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
@@ -235,6 +255,11 @@ pub enum Event {
     /// Players added to the tab list: (uuid, name).
     PlayerInfo(Vec<(u128, String)>),
     PlayerRemove(Vec<u128>),
+    /// `waypoint`: where the locator bar shows a player (`None`: no longer shown).
+    Waypoint {
+        uuid: u128,
+        target: Option<Locator>,
+    },
     CommandSuggestions {
         id: i32,
         start: i32,
@@ -453,6 +478,27 @@ fn inventory_and_more(packet: i32, r: &mut Reader<'_>) -> Result<Option<Event>> 
                 .map(|u| u.0)
                 .collect(),
         ),
+        id::WAYPOINT => {
+            use soulshale_protocol::packets::play::clientbound::{
+                Waypoint, WaypointOperation, WaypointTarget,
+            };
+            let w = Waypoint::decode(r)?;
+            let Ok(uuid) = w.id else {
+                return Ok(None);
+            };
+            let target = match (w.operation, w.target) {
+                (WaypointOperation::Untrack, _) | (_, WaypointTarget::Empty) => None,
+                (_, WaypointTarget::Position { x, y, z }) => {
+                    Some(Locator::Block(BlockPos::new(x, y, z)))
+                }
+                (_, WaypointTarget::Chunk { x, z }) => Some(Locator::Chunk(x, z)),
+                (_, WaypointTarget::Azimuth(a)) => Some(Locator::Azimuth(a)),
+            };
+            Event::Waypoint {
+                uuid: uuid.0,
+                target,
+            }
+        }
         id::COMMAND_SUGGESTIONS => {
             let s = soulshale_protocol::packets::play::clientbound::CommandSuggestions::decode(r)?;
             Event::CommandSuggestions {

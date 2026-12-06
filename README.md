@@ -49,7 +49,7 @@ A goal is what a bot works on until it is done. On the command line it has a sho
 | `enchant` | `enchant:iron_pickaxe` | Enchants at a table with lapis lazuli. |
 | `store` / `take` | `take:coal:8` | Puts items into or takes them from the nearest chest or barrel. |
 | `sleep`, `portal` | `sleep` | Sleeps in a bed (placing one it carries); walks into a portal. |
-| `chat` | `chat`, `{"type":"chat","goal":{…}}` | Obeys chat: `<botname|bots> follow me`, `come here`, `stop`, `continue`, `get <item> [n]`, `mine <block> [n]`, `goto x y z`. With `goal`, works on that goal while no command runs; a finished command or `continue` returns to it. |
+| `chat` | `chat`, `{"type":"chat","goal":{…}}` | Obeys chat: `<botname|bots> follow me`, `come here`, `stop`, `continue`, `get <item> [n]`, `craft <item> [n]`, `give me <item|all> [n]`, `mine <block> [n]`, `goto x y z`, `help`. The bot answers what it does or why it can't. With `goal`, works on that goal while no command runs; when a command ends, fails or is stopped (`continue`), the bot goes back to that goal where it left off. A failing command never ends the bot. `follow`/`come` find far players by the locator bar and keep up with flying, swimming and teleporting players. |
 | `sequence` | `{"type":"sequence","goals":[…]}` | Goals one after another. |
 | `idle` | `idle` | Nothing; reflexes still run. |
 
@@ -89,7 +89,8 @@ body moves where the brain steers it. Everything comes from the seed. `--no-huma
 soulbot run      --server host:port --name Bot --count 50 --goal explore --seed 7 \
                  [--record run.jsonl] [--tcp 127.0.0.1:7070] [--http 127.0.0.1:7071] \
                  [--exit-when-done] [--memory-every 30] [--quiet] \
-                 [--reflexes -fight,-flee | --no-reflexes] [--no-humanlike]
+                 [--reflexes -fight,-flee | --no-reflexes] [--no-humanlike] \
+                 [--state-dir DIR]   # keep goal progress across restarts (DIR/<name>.json)
 soulbot serve    --server host:port [--tcp 127.0.0.1:7070] [--http 127.0.0.1:7071]
 soulbot mcp      --server host:port [--http 127.0.0.1:7071]
 soulbot ctl      status bot=Bot             # call a running `serve`

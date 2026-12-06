@@ -1,0 +1,169 @@
+//! Food like a skilled player gets it: the best food that what the bot has and sees leads to
+//! (craft or cook what it carries, harvest crops and berries in sight, hunt animals in sight,
+//! fish), else it explores for food. Safe food only: food with harmful effects (rotten flesh,
+//! raw chicken, spider eyes, …) is never chosen. Precious food (golden apples and anything
+//! made from precious metals or gems) is never made.
+//!
+//! The [`GetFood`] goal serves the `food` goal type and the bot's hunger: a hungry bot that
+//! carries nothing to eat gets food first and then goes back to its goal.
+
+use soulbot_data::GameData;
+
+use crate::planner::{self, Next};
+use crate::skills::Explore;
+use crate::util;
+use crate::{Ctx, Goal, Plan};
+
+/// At or below this food level a bot without food gets some first.
+pub const HUNGRY: i32 = 6;
+/// Food points a hungry bot gets before it goes back to its goal.
+pub const ENOUGH: u32 = 12;
+/// Ticks before a food that could not be reached is tried again.
+const RETRY_TICKS: u64 = 600;
+
+/// Food points (nutrition) of the safe food in the inventory.
+pub fn food_points(ctx: &Ctx<'_>) -> u32 {
+    let inv = &ctx.world.inventory;
+    inv.storage_slots()
+        .map(|s| inv.get(s))
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            u32::try_from(util::safe_food_value(s.item)).unwrap_or(0)
+                * u32::try_from(s.count).unwrap_or(0)
+        })
+        .sum()
+}
+
+/// Hungry and nothing safe to eat in the inventory.
+pub fn needs_food(ctx: &Ctx<'_>) -> bool {
+    let p = &ctx.world.player;
+    !p.dead && p.game_mode % 2 == 0 && p.food <= HUNGRY && food_points(ctx) == 0
+}
+
+/// Safe, everyday foods, best first (nutrition plus saturation).
+fn candidates(data: &GameData) -> Vec<u16> {
+    let precious = data.item_tags.get("minecraft:beacon_payment_items");
+    let made_of_precious = |item: u16| {
+        data.recipes_for(item).any(|r| {
+            r.ingredient_counts().iter().any(|(ing, _)| {
+                ing.0.iter().any(|&i| {
+                    precious.contains(&i)
+                        || data.recipes_for(i).any(|r2| {
+                            r2.ingredient_counts()
+                                .iter()
+                                .any(|(g, _)| g.0.iter().any(|j| precious.contains(j)))
+                        })
+                })
+            })
+        })
+    };
+    let mut foods: Vec<(i64, u16)> = soulbot_data::tables::item::ITEMS
+        .iter()
+        .enumerate()
+        .filter_map(|(i, info)| {
+            let id = u16::try_from(i).ok()?;
+            let food = info.food?;
+            let common = matches!(info.rarity, soulbot_data::tables::item::Rarity::Common);
+            (common && util::safe_food_value(id) > 0 && !made_of_precious(id)).then(|| {
+                #[allow(clippy::cast_possible_truncation, reason = "small food values")]
+                let score = i64::from(food.nutrition) * 10 + (food.saturation * 10.0) as i64;
+                (-score, id)
+            })
+        })
+        .collect();
+    foods.sort_unstable();
+    foods.into_iter().map(|(_, id)| id).collect()
+}
+
+/// Gets safe food until the inventory holds `points` food points.
+#[derive(Debug)]
+pub struct GetFood {
+    points: u32,
+    foods: Option<Vec<u16>>,
+    /// Foods nothing in sight leads to, and when to try them again.
+    unreachable: Vec<(u16, u64)>,
+}
+
+impl GetFood {
+    pub fn new(points: u32) -> Self {
+        Self {
+            points: points.max(1),
+            foods: None,
+            unreachable: Vec::new(),
+        }
+    }
+}
+
+impl Goal for GetFood {
+    fn name(&self) -> String {
+        format!("get food ({} points)", self.points)
+    }
+
+    fn next(&mut self, ctx: &mut Ctx<'_>) -> Plan {
+        let have = food_points(ctx);
+        if have >= self.points {
+            return Plan::Done;
+        }
+        let foods = self.foods.get_or_insert_with(|| candidates(ctx.data));
+        self.unreachable.retain(|(_, until)| ctx.tick < *until);
+        for &item in foods.iter() {
+            if self.unreachable.iter().any(|(i, _)| *i == item) {
+                continue;
+            }
+            let nutrition = u32::try_from(util::safe_food_value(item))
+                .unwrap_or(1)
+                .max(1);
+            let more = (self.points - have).div_ceil(nutrition);
+            let count = ctx.world.inventory.count(item) + more;
+            match planner::probe(ctx, item, count) {
+                Next::Do(step) => {
+                    ctx.out.note(format!(
+                        "food: {} via {}",
+                        soulbot_data::item_name(item),
+                        step.name()
+                    ));
+                    return Plan::Skill(step);
+                }
+                Next::Have => return Plan::Done,
+                Next::Impossible(_) => self.unreachable.push((item, ctx.tick + RETRY_TICKS)),
+            }
+        }
+        // Nothing in sight leads to food: look around for animals, crops and bushes.
+        Plan::Skill(Box::new(Explore::surface(48, 1)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn everyday_safe_food_only() {
+        let data = GameData::load().unwrap();
+        let foods = candidates(&data);
+        let has = |n: &str| soulbot_data::item(n).is_some_and(|i| foods.contains(&i));
+        for good in [
+            "cooked_beef",
+            "bread",
+            "baked_potato",
+            "apple",
+            "carrot",
+            "cooked_cod",
+        ] {
+            assert!(has(good), "{good}");
+        }
+        for bad in [
+            "rotten_flesh",
+            "spider_eye",
+            "chicken",
+            "golden_apple",
+            "enchanted_golden_apple",
+            "golden_carrot",
+        ] {
+            assert!(!has(bad), "{bad}");
+        }
+        let pos = |n: &str| foods.iter().position(|&i| Some(i) == soulbot_data::item(n));
+        assert!(pos("cooked_beef") < pos("bread"));
+        assert!(pos("bread") < pos("apple"));
+    }
+}

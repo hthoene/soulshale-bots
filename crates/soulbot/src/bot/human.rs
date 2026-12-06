@@ -22,8 +22,8 @@ const EASE: f32 = 0.4;
 const DEAD_ZONE: f32 = 0.5;
 /// Ticks after the brain's last look before the head may wander.
 const LOOK_HOLD: u64 = 20;
-/// Ticks between arm swings while digging.
-const SWING_EVERY: u64 = 5;
+/// Ticks between arm swings while digging (the Vanilla client swings every tick).
+const SWING_EVERY: u64 = 1;
 
 #[derive(Debug, Clone, Copy)]
 enum Target {
@@ -334,5 +334,23 @@ mod tests {
         // Close enough: exact, no jitter.
         assert!((approach(10.0, 10.3, 30.0) - 10.3).abs() < 1e-4);
         assert!((approach(0.0, 359.8, 30.0) + 0.2).abs() < 1e-3);
+        // Across ±180°: 179° to -179° is 2° to the right, not 358° to the left.
+        let c = approach(179.0, -179.0, 30.0);
+        assert!(c > 179.0 && c <= 181.0, "{c}");
+        let d = approach(-179.0, 179.0, 30.0);
+        assert!((-181.0..-179.0).contains(&d), "{d}");
+        // Wound up angles (several turns) still take the short way.
+        // (900° is 180°; -175° is 5° further to the right.)
+        let e = approach(900.0, -175.0, 30.0);
+        assert!(e > 900.0 && e <= 905.0, "{e}");
+        // Following a target for many ticks never sweeps more than the difference.
+        let mut cur = 170.0_f32;
+        let mut swept = 0.0_f32;
+        for _ in 0..50 {
+            let next = approach(cur, -170.0, 30.0);
+            swept += (next - cur).abs();
+            cur = next;
+        }
+        assert!(swept <= 20.5, "{swept}");
     }
 }

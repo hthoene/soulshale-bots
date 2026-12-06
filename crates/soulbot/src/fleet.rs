@@ -35,6 +35,8 @@ pub struct Defaults {
     pub humanlike: bool,
     /// Pause between the logins of bots spawned together.
     pub stagger: Duration,
+    /// Directory for each bot's goal progress (`<name>.json`), kept across restarts.
+    pub state_dir: Option<PathBuf>,
 }
 
 #[derive(Debug)]
@@ -276,6 +278,11 @@ impl Fleet {
                 max_ticks: None,
                 delay,
                 setup: Vec::new(),
+                progress_file: self
+                    .defaults
+                    .state_dir
+                    .as_ref()
+                    .map(|d| d.join(format!("{n}.json"))),
             })
             .await?;
             names.push(n);

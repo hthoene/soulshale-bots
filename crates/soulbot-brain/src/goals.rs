@@ -7,6 +7,7 @@
 use std::collections::{BTreeMap, VecDeque};
 
 use serde_json::{Value, json};
+use soulbot_data::GameData;
 use soulbot_net::BlockPos;
 use soulbot_path::Goal as PathGoal;
 
@@ -50,13 +51,10 @@ impl Default for GoalRegistry {
             "goto",
             "Walk to {x, y, z} (digging and building as needed).",
             |v| {
-                Ok(Box::new(Once::new(
-                    "goto",
-                    GoTo::new(
-                        PathGoal::Near(pos_param(v)?, f64_param(v, "radius", 1.0)),
-                        "target",
-                    ),
-                )))
+                let goal = PathGoal::Near(pos_param(v)?, f64_param(v, "radius", 1.0));
+                Ok(Box::new(Once::remake("goto", move || {
+                    GoTo::new(goal, "target")
+                })))
             },
         );
         r.register("follow", "Follow a player: {player, distance}.", |v| {
@@ -66,6 +64,19 @@ impl Default for GoalRegistry {
                 move || Box::new(Follow::new(p.clone(), d)) as Box<dyn Skill>
             })))
         });
+        r.register(
+            "food",
+            "Get safe food, whatever is easiest here (cook, harvest, hunt, fish): {points} food points (default 12).",
+            |v| {
+                let points = v
+                    .get("points")
+                    .or_else(|| v.get("count"))
+                    .and_then(Value::as_u64)
+                    .and_then(|n| u32::try_from(n).ok())
+                    .unwrap_or(crate::hunger::ENOUGH);
+                Ok(Box::new(crate::hunger::GetFood::new(points)))
+            },
+        );
         r.register(
             "explore",
             "Wander around in seeded random directions.",
@@ -158,8 +169,8 @@ impl Default for GoalRegistry {
                 }))
             },
         );
-        r.register("chat", "Obey chat: '<name|bots> follow me|come here|stop|continue|get <item> [n]|goto x y z|mine <block> [n]'. {goal?}: worked on while no command runs.", |v| {
-            Ok(Box::new(ChatControl::new(v)?))
+        r.register("chat", "Obey chat: '<name|bots> follow me|come here|stop|continue|get <item> [n]|craft <item> [n]|give me <item|all> [n]|mine <block> [n]|goto x y z|help'. {goal?}: worked on while no command runs.", |v| {
+            Ok(Box::new(crate::chat::ChatControl::new(v)?))
         });
         r.register(
             "sequence",
@@ -226,6 +237,10 @@ pub fn parse_spec(text: &str) -> Result<Value, String> {
         "fish" => {
             json!({"type": kind, "count": a.and_then(|c| c.parse::<u64>().ok()).unwrap_or(1)})
         }
+        "food" => match a.and_then(|c| c.parse::<u64>().ok()) {
+            Some(points) => json!({"type": kind, "points": points}),
+            None => json!({"type": kind}),
+        },
         "build" => {
             json!({"type": kind, "shape": a.unwrap_or("pillar"), "block": b.unwrap_or("cobblestone"), "size": parts.next().and_then(|s| s.parse::<u64>().ok()).unwrap_or(3)})
         }
@@ -298,14 +313,25 @@ impl Goal for Idle {
     }
 }
 
-/// Runs one skill; done when it succeeds, retried a few times when it fails.
-#[derive(Debug)]
+/// Runs one skill; done when it succeeds, failed when it fails. Made with [`Once::remake`],
+/// a skill that a reflex interrupted (eating, a fight) is made anew and goes on.
 pub struct Once<S: Skill + 'static> {
     label: &'static str,
     skill: Option<S>,
+    make: Option<Box<dyn Fn() -> S + Send>>,
     done: bool,
     failures: u32,
     last_error: String,
+}
+
+impl<S: Skill + 'static> std::fmt::Debug for Once<S> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Once")
+            .field("label", &self.label)
+            .field("skill", &self.skill)
+            .field("done", &self.done)
+            .finish_non_exhaustive()
+    }
 }
 
 impl<S: Skill + 'static> Once<S> {
@@ -313,6 +339,19 @@ impl<S: Skill + 'static> Once<S> {
         Self {
             label,
             skill: Some(skill),
+            make: None,
+            done: false,
+            failures: 0,
+            last_error: String::new(),
+        }
+    }
+
+    /// Like [`Once::new`], but an interrupted skill is made again with `make`.
+    pub fn remake(label: &'static str, make: impl Fn() -> S + Send + 'static) -> Self {
+        Self {
+            label,
+            skill: Some(make()),
+            make: Some(Box::new(make)),
             done: false,
             failures: 0,
             last_error: String::new(),
@@ -352,11 +391,19 @@ impl<S: Skill + 'static> Goal for Once<S> {
         if self.failures >= 3 {
             return Plan::Failed(self.last_error.clone());
         }
-        match self.skill.take() {
+        match self
+            .skill
+            .take()
+            .or_else(|| self.make.as_ref().map(|m| m()))
+        {
             Some(s) => Plan::Skill(Box::new(Shared { inner: s })),
             None => {
-                // The skill was used up: failures were counted in `finished`.
-                Plan::Failed(self.last_error.clone())
+                // The skill was used up (interrupted, and it cannot be made again).
+                Plan::Failed(if self.last_error.is_empty() {
+                    "interrupted".to_owned()
+                } else {
+                    self.last_error.clone()
+                })
             }
         }
     }
@@ -463,6 +510,10 @@ impl Goal for Obtain {
         }
     }
 
+    fn keeps(&self, _data: &GameData) -> Vec<u16> {
+        vec![self.item]
+    }
+
     fn finished(&mut self, skill: &str, status: &Status) {
         match status {
             Status::Failed(_) => match &mut self.failing {
@@ -512,7 +563,15 @@ impl Goal for Mine {
             .find_blocks(ctx.world.feet(), 48, 1, |s| s.block().0 == b)
             .first()
         {
-            Some(&p) => Plan::Skill(Box::new(MineBlock::new(p))),
+            // Like a player: first the tool the block needs to drop anything.
+            Some(&p) => match planner::tool_first(ctx, p) {
+                Some(Next::Do(s)) => Plan::Skill(s),
+                Some(Next::Impossible(why)) => {
+                    ctx.out.note(format!("no tool for {}: {why}", self.name()));
+                    Plan::Skill(Box::new(Explore::surface(32, 1)))
+                }
+                Some(Next::Have) | None => Plan::Skill(Box::new(MineBlock::new(p))),
+            },
             None => Plan::Skill(Box::new(Explore::surface(48, 1))),
         }
     }
@@ -522,6 +581,28 @@ impl Goal for Mine {
             self.mined += 1;
         }
     }
+
+    fn keeps(&self, data: &GameData) -> Vec<u16> {
+        data.block_drops(self.block)
+            .iter()
+            .map(|d| d.item)
+            .collect()
+    }
+
+    fn progress(&self) -> Option<Value> {
+        Some(json!({"mined": self.mined}))
+    }
+
+    fn resume(&mut self, progress: &Value) {
+        self.mined = progress_u32(progress, "mined").min(self.count);
+    }
+}
+
+fn progress_u32(v: &Value, key: &str) -> u32 {
+    v.get(key)
+        .and_then(Value::as_u64)
+        .and_then(|n| u32::try_from(n).ok())
+        .unwrap_or(0)
 }
 
 /// Kill `count` entities of a type.
@@ -567,6 +648,14 @@ impl Goal for Kill {
         if skill.starts_with("fight") && *status == Status::Done {
             self.killed += 1;
         }
+    }
+
+    fn progress(&self) -> Option<Value> {
+        Some(json!({"killed": self.killed}))
+    }
+
+    fn resume(&mut self, progress: &Value) {
+        self.killed = progress_u32(progress, "killed").min(self.count);
     }
 }
 
@@ -638,9 +727,9 @@ impl Goal for Build {
 
     fn next(&mut self, ctx: &mut Ctx<'_>) -> Plan {
         if !self.planned {
-            let o = self
+            let o = *self
                 .origin
-                .unwrap_or_else(|| ctx.world.feet().offset(2, 0, 2));
+                .get_or_insert_with(|| ctx.world.feet().offset(2, 0, 2));
             self.todo = self.layout(o).into();
             self.planned = true;
         }
@@ -678,6 +767,30 @@ impl Goal for Build {
         // A block that cannot be placed is skipped.
         if skill.starts_with("place") && matches!(status, Status::Failed(_)) {
             self.todo.pop_front();
+        }
+    }
+
+    fn keeps(&self, _data: &GameData) -> Vec<u16> {
+        vec![self.item]
+    }
+
+    /// The origin: after a restart the same building is finished (placed blocks are skipped).
+    fn progress(&self) -> Option<Value> {
+        let o = self.origin?;
+        Some(json!({"origin": [o.x, o.y, o.z]}))
+    }
+
+    fn resume(&mut self, progress: &Value) {
+        let c: Vec<i32> = progress
+            .get("origin")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|v| v.as_i64().and_then(|n| i32::try_from(n).ok()))
+            .collect();
+        if let [x, y, z] = c[..] {
+            self.origin = Some(BlockPos::new(x, y, z));
+            self.planned = false;
         }
     }
 }
@@ -771,6 +884,8 @@ impl Goal for ChestGoal {
 #[derive(Debug)]
 pub struct Sequence {
     goals: VecDeque<Box<dyn Goal>>,
+    /// Goals finished so far.
+    done: usize,
 }
 
 impl Sequence {
@@ -783,7 +898,7 @@ impl Sequence {
             .iter()
             .map(|g| registry.create(g))
             .collect::<Result<VecDeque<_>, _>>()?;
-        Ok(Self { goals })
+        Ok(Self { goals, done: 0 })
     }
 }
 
@@ -803,6 +918,7 @@ impl Goal for Sequence {
             match g.next(ctx) {
                 Plan::Done => {
                     self.goals.pop_front();
+                    self.done += 1;
                 }
                 other => return other,
             }
@@ -818,139 +934,25 @@ impl Goal for Sequence {
     fn interrupt(&mut self, ctx: &mut Ctx<'_>) -> bool {
         self.goals.front_mut().is_some_and(|g| g.interrupt(ctx))
     }
-}
 
-/// Obeys chat commands addressed to the bot (its name) or to all bots (`bots`).
-#[derive(Debug, Default)]
-pub struct ChatControl {
-    inner: Option<Box<dyn Goal>>,
-    /// Worked on while no chat command runs; resumed when one ends or on `continue`.
-    background: Option<Box<dyn Goal>>,
-    seen: u64,
-    last_sender: Option<String>,
-}
-
-impl ChatControl {
-    fn new(v: &Value) -> Result<Self, String> {
-        let background = match v.get("goal") {
-            Some(g) => Some(GoalRegistry::default().create(g)?),
-            None => None,
-        };
-        Ok(Self {
-            background,
-            ..Self::default()
-        })
+    fn keeps(&self, data: &GameData) -> Vec<u16> {
+        self.goals.iter().flat_map(|g| g.keeps(data)).collect()
     }
 
-    /// The goal that runs now: the chat command, else the background goal.
-    fn active(&mut self) -> Option<&mut Box<dyn Goal>> {
-        if self.inner.is_some() {
-            self.inner.as_mut()
-        } else {
-            self.background.as_mut()
+    fn progress(&self) -> Option<Value> {
+        let current = self.goals.front().and_then(|g| g.progress());
+        Some(json!({"done": self.done, "current": current}))
+    }
+
+    fn resume(&mut self, progress: &Value) {
+        let done = usize::try_from(progress_u32(progress, "done")).unwrap_or(0);
+        while self.done < done && self.goals.pop_front().is_some() {
+            self.done += 1;
         }
-    }
-
-    fn command(&mut self, ctx: &mut Ctx<'_>, sender: &str, text: &str) -> Option<Box<dyn Goal>> {
-        let words: Vec<&str> = text.split_whitespace().collect();
-        let registry = GoalRegistry::default();
-        let spec = match words.as_slice() {
-            ["follow", "me", ..] => json!({"type": "follow", "player": sender}),
-            ["come", "here", ..] => {
-                let e = ctx.world.player_entity(sender)?;
-                json!({"type": "goto", "x": e.pos[0].floor(), "y": e.pos[1].floor(), "z": e.pos[2].floor()})
-            }
-            ["stop", ..] => json!({"type": "idle"}),
-            ["continue", ..] => {
-                let name = self.background.as_ref()?.name();
-                ctx.out.act(crate::Action::Chat(format!("ok: {name}")));
-                return None;
-            }
-            ["get", item, rest @ ..] => {
-                json!({"type": "obtain", "item": item, "count": rest.first().and_then(|c| c.parse::<u64>().ok()).unwrap_or(1)})
-            }
-            ["mine", block, rest @ ..] => {
-                json!({"type": "mine", "block": block, "count": rest.first().and_then(|c| c.parse::<u64>().ok()).unwrap_or(1)})
-            }
-            ["goto", x, y, z, ..] => {
-                json!({"type": "goto", "x": x.parse::<i64>().ok()?, "y": y.parse::<i64>().ok()?, "z": z.parse::<i64>().ok()?})
-            }
-            _ => return None,
-        };
-        let goal = registry.create(&spec).ok()?;
-        ctx.out
-            .act(crate::Action::Chat(format!("ok: {}", goal.name())));
-        Some(goal)
-    }
-}
-
-impl Goal for ChatControl {
-    fn name(&self) -> String {
-        match self.inner.as_ref().or(self.background.as_ref()) {
-            Some(g) => format!("chat: {}", g.name()),
-            None => "chat: listening".to_owned(),
+        if let (Some(g), Some(c)) = (self.goals.front_mut(), progress.get("current"))
+            && !c.is_null()
+        {
+            g.resume(c);
         }
-    }
-
-    fn next(&mut self, ctx: &mut Ctx<'_>) -> Plan {
-        loop {
-            let commanded = self.inner.is_some();
-            match self.active().map(|g| g.next(ctx)) {
-                None => return Plan::Wait,
-                Some(Plan::Done | Plan::Failed(_)) if commanded => self.inner = None,
-                Some(Plan::Done | Plan::Failed(_)) => {
-                    self.background = None;
-                    return Plan::Wait;
-                }
-                Some(p) => return p,
-            }
-        }
-    }
-
-    fn finished(&mut self, skill: &str, status: &Status) {
-        if let Some(g) = self.active() {
-            g.finished(skill, status);
-        }
-    }
-
-    fn interrupt(&mut self, ctx: &mut Ctx<'_>) -> bool {
-        let me = ctx
-            .world
-            .players
-            .get(&ctx.world.session().uuid)
-            .cloned()
-            .unwrap_or_default();
-        let lines: Vec<(u64, String, String)> = ctx
-            .world
-            .chat
-            .iter()
-            .filter(|l| l.seq > self.seen && l.sender.is_some())
-            .map(|l| (l.seq, l.sender.clone().unwrap_or_default(), l.text.clone()))
-            .collect();
-        let mut changed = false;
-        for (seq, sender, text) in lines {
-            self.seen = seq;
-            if sender == me {
-                continue;
-            }
-            let lower = text.to_lowercase();
-            let rest = if let Some(r) = lower.strip_prefix(&format!("{} ", me.to_lowercase())) {
-                r.to_owned()
-            } else if let Some(r) = lower.strip_prefix("bots ") {
-                r.to_owned()
-            } else {
-                continue;
-            };
-            if rest.trim() == "continue" && self.inner.is_some() {
-                self.inner = None;
-                changed = true;
-            }
-            if let Some(goal) = self.command(ctx, &sender, &rest) {
-                self.inner = Some(goal);
-                self.last_sender = Some(sender);
-                changed = true;
-            }
-        }
-        changed || self.active().is_some_and(|g| g.interrupt(ctx))
     }
 }

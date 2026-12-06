@@ -42,6 +42,10 @@ struct ServerArgs {
     /// pauses or chat delays.
     #[arg(long)]
     no_humanlike: bool,
+    /// Keep each bot's goal progress here (`<name>.json`): a restarted bot with the same goal
+    /// goes on where it stopped.
+    #[arg(long)]
+    state_dir: Option<PathBuf>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -205,6 +209,7 @@ fn fleet(server: &ServerArgs) -> Result<Arc<Fleet>, String> {
             reflexes,
             humanlike: !server.no_humanlike,
             stagger: Duration::from_millis(server.stagger_ms),
+            state_dir: server.state_dir.clone(),
         },
     ))
 }

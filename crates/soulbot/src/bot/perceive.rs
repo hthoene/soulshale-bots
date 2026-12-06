@@ -174,6 +174,8 @@ impl Bot {
             "type": entity_name(e.kind),
             "name": self.world.players.get(&e.uuid),
             "pos": e.pos.map(round),
+            // Ticks since the server last sent the position (it may have moved since).
+            "pos_age_ticks": self.world.tick.saturating_sub(e.pos_tick),
             "distance": round(e.dist_sq(self.body.pos).sqrt()),
             "health": e.health,
             "hostile": e.is_hostile(),
@@ -247,7 +249,18 @@ impl Bot {
                 })
             })
             .collect();
-        Ok(json!({"count": list.len(), "blocks": list}))
+        // Blocks in chunks the bot has not loaded are unknown: the list may miss some.
+        let r = radius.max(0);
+        let unloaded = ((feet.x - r) >> 4..=(feet.x + r) >> 4)
+            .flat_map(|cx| ((feet.z - r) >> 4..=(feet.z + r) >> 4).map(move |cz| (cx, cz)))
+            .filter(|&(cx, cz)| !self.world.is_loaded(cx << 4, cz << 4))
+            .count();
+        Ok(json!({
+            "count": list.len(),
+            "blocks": list,
+            "complete": unloaded == 0 && list.len() < limit.min(MAX_RESULTS),
+            "unloaded_chunks": unloaded,
+        }))
     }
 
     /// Like `LivingEntity.hasLineOfSight`: a ray from the eyes to the target's eyes (or the
@@ -279,9 +292,13 @@ impl Bot {
             let p = [from[0] + d[0] * t, from[1] + d[1] * t, from[2] + d[2] * t];
             let b = BlockPos::containing(p[0], p[1], p[2]);
             let Some(s) = self.world.state(b) else {
-                return Ok(
-                    json!({"clear": false, "distance": round(len), "blocked_by": {"pos": [b.x, b.y, b.z], "block": "unloaded"}}),
-                );
+                // Not known: the chunk is not loaded (neither clear nor blocked).
+                return Ok(json!({
+                    "clear": null,
+                    "known": false,
+                    "distance": round(len),
+                    "unknown_at": [b.x, b.y, b.z],
+                }));
             };
             let local = [
                 p[0] - f64::from(b.x),

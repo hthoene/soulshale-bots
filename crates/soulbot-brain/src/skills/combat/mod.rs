@@ -386,7 +386,7 @@ impl Fight {
         if self.pillar.is_none()
             && (melee < 3
                 || ctx.tick < self.pillar_rest
-                || util::scaffold_count(ctx.world) < 2
+                || util::scaffold_count(ctx.world, ctx.keep) < 2
                 || !ctx.body.on_ground
                 || ctx.body.in_water)
         {
