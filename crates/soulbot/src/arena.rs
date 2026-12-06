@@ -380,6 +380,9 @@ async fn watch(
     let mut last: Option<f64> = None;
     let mut elapsed = 0;
     let mut seen = false;
+    // Ticks since the last mob died: a slime splits only when its body is removed, a
+    // second after its death.
+    let mut clear = 0;
     while elapsed < timeout {
         ticks(fleet, bot, STEP).await?;
         elapsed += STEP;
@@ -413,8 +416,9 @@ async fn watch(
                     .count()
             });
         seen |= alive > 0;
-        if seen && alive == 0 {
-            return Ok((End::Won, elapsed, round(damage)));
+        clear = if seen && alive == 0 { clear + STEP } else { 0 };
+        if clear >= 30 {
+            return Ok((End::Won, elapsed - clear, round(damage)));
         }
     }
     Ok((End::Timeout, elapsed, round(damage)))
