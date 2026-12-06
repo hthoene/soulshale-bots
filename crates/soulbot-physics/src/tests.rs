@@ -127,3 +127,45 @@ fn falling_counts_distance() {
     assert!(landed > 9.5 && landed < 10.0, "{landed}");
     assert_eq!(b.pos[1], 0.0);
 }
+
+/// A swimmer pressing forward and jump against a bank (`height` blocks of stone above the
+/// pool floor's level) for ten seconds: the feet's final and highest y, and the final z.
+fn swim_against_bank(height: i32) -> [f64; 3] {
+    let data = GameData::load().unwrap();
+    let mut w = flat();
+    for x in -1..=1 {
+        for z in -2..=0 {
+            w.extra.insert(BlockPos::new(x, 0, z), state("water"));
+        }
+        for y in 0..height {
+            w.extra.insert(BlockPos::new(x, y, 1), state("stone"));
+        }
+        for z in 2..=3 {
+            w.extra
+                .insert(BlockPos::new(x, height - 1, z), state("stone"));
+        }
+    }
+    let mut b = Body::at([0.5, 0.5, -0.5]);
+    let c = Controls {
+        forward: 1.0,
+        jump: true,
+        ..Controls::default()
+    };
+    let mut top = b.pos[1];
+    for _ in 0..200 {
+        b.tick(&c, &w, &data);
+        top = top.max(b.pos[1]);
+    }
+    [b.pos[1], top, b.pos[2]]
+}
+
+#[test]
+fn water_exit_jump_clears_only_a_one_block_bank() {
+    // The bank's top one block above the water's block: out (Vanilla's exit jump).
+    let low = swim_against_bank(1);
+    assert!(low[2] > 1.0 && low[0] >= 1.0, "{low:?}");
+    // One block higher: the exit jump keeps bouncing the swimmer up the bank, but its feet
+    // never reach the top, however long it tries.
+    let high = swim_against_bank(2);
+    assert!(high[2] < 1.0 && high[1] < 2.0, "{high:?}");
+}

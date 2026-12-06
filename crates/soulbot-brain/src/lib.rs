@@ -117,8 +117,11 @@ pub struct Output {
     /// `look` only steers the walk (no aim): a humanlike head may look a little elsewhere.
     pub steering: bool,
     pub actions: Vec<Action>,
-    /// Notes for the bot's log (plan decisions, failures).
+    /// Notes for the bot's log (plan details, failures).
     pub notes: Vec<String>,
+    /// Decisions with their reason (goal and skill changes, reflexes, getting unstuck), for
+    /// the bot's log: they explain later why the bot did what it did.
+    pub decisions: Vec<String>,
 }
 
 impl Output {
@@ -144,6 +147,11 @@ impl Output {
 
     pub fn note(&mut self, n: impl Into<String>) {
         self.notes.push(n.into());
+    }
+
+    /// A decision and why it was made (logged even by quiet bots).
+    pub fn decide(&mut self, d: impl Into<String>) {
+        self.decisions.push(d.into());
     }
 }
 
@@ -352,7 +360,7 @@ impl Brain {
         self.failures = 0;
         self.keep_at = 0;
         self.started = ctx.tick;
-        ctx.out.note(format!("goal: {}", self.goal.name()));
+        ctx.out.decide(format!("goal: {}", self.goal.name()));
     }
 
     pub fn goal_name(&self) -> String {
@@ -395,7 +403,7 @@ impl Brain {
         {
             return;
         }
-        ctx.out.note("hungry and no food: getting food first");
+        ctx.out.decide("hungry and no food: getting food first");
         if let Some(mut s) = self.skill.take() {
             s.cancel(ctx);
         }
@@ -410,7 +418,7 @@ impl Brain {
         let Some(main) = self.parked.take() else {
             return false;
         };
-        ctx.out.note(format!("back to {}", main.name()));
+        ctx.out.decide(format!("back to {}", main.name()));
         self.goal = main;
         self.failures = 0;
         true
@@ -552,14 +560,14 @@ impl Brain {
         if tool_broke && let Some(mut s) = self.skill.take() {
             // Not stuck with a broken tool: the goal plans again (a spare, a new one).
             ctx.out
-                .note(format!("tool broke during {}: planning again", s.name()));
+                .decide(format!("tool broke during {}: planning again", s.name()));
             s.cancel(ctx);
             self.recovering = false;
         }
         if self.skill.is_none() && ctx.tick >= self.upkeep_at {
             self.upkeep_at = ctx.tick + 100;
             if let Some(s) = wear::upkeep_skill(ctx) {
-                ctx.out.note(format!("gear: {}", s.name()));
+                ctx.out.decide(format!("gear: {}", s.name()));
                 self.upkeep = Some(s.name());
                 self.recovering = false;
                 self.skill = Some(s);
@@ -568,17 +576,18 @@ impl Brain {
         if self.skill.is_none() {
             match self.goal.next(ctx) {
                 Plan::Skill(s) => {
-                    ctx.out.note(format!("start {}", s.name()));
+                    ctx.out
+                        .decide(format!("{}: start {}", self.goal.name(), s.name()));
                     self.skill = Some(s);
                 }
                 Plan::Done | Plan::Failed(_) if self.unpark(ctx) => return,
                 Plan::Done => {
-                    ctx.out.note(format!("goal done: {}", self.goal.name()));
+                    ctx.out.decide(format!("goal done: {}", self.goal.name()));
                     self.state = GoalState::Done { tick: ctx.tick };
                     return;
                 }
                 Plan::Failed(reason) => {
-                    ctx.out.note(format!("goal failed: {reason}"));
+                    ctx.out.decide(format!("goal failed: {reason}"));
                     self.state = GoalState::Failed {
                         tick: ctx.tick,
                         reason,
@@ -604,7 +613,7 @@ impl Brain {
                 return;
             }
             if let Status::Failed(why) = &status {
-                ctx.out.note(format!("{name} failed: {why}"));
+                ctx.out.decide(format!("{name} failed: {why}"));
                 self.failures += 1;
             } else {
                 // Only failures without a success in between end the goal, so long-lived
@@ -619,7 +628,11 @@ impl Brain {
             }
             self.skill = None;
             if self.failures >= 3 && ctx.tick >= self.unstuck_rest && self.stuck(ctx) {
-                ctx.out.note("shut in: getting out");
+                ctx.out.decide(format!(
+                    "shut in at {} after {} failed steps: getting out",
+                    util::standing_block(ctx),
+                    self.failures
+                ));
                 self.skill = Some(Box::new(skills::Unstuck::default()));
                 self.recovering = true;
                 self.unstuck_rest = ctx.tick + 600;
@@ -665,7 +678,8 @@ impl Brain {
                     s.cancel(ctx);
                     self.recovering = false;
                 }
-                ctx.out.note(format!("reflex {:?}", w.kind()));
+                ctx.out
+                    .decide(format!("reflex {}: {}", w.kind().name(), w.reason(ctx)));
                 self.reflex = Some((w.kind(), w.into_skill()));
             }
             (current, None) => {
@@ -692,7 +706,8 @@ impl Brain {
                 self.reflexes.cool_down(kind, ctx.tick + rest);
             }
             Status::Failed(why) => {
-                ctx.out.note(format!("reflex {kind:?} failed: {why}"));
+                ctx.out
+                    .decide(format!("reflex {} failed: {why}", kind.name()));
                 self.reflex = None;
                 // A night the bed refused stays refused for a while.
                 let rest = if kind == reflex::Kind::Sleep {

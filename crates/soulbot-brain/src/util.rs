@@ -74,6 +74,7 @@ pub fn path_options(world: &World, keep: &[u16], dig: bool, place: bool) -> Opti
         // Falling 3 blocks is free; each further block costs a heart.
         max_drop: if health > 14.0 { 4 } else { 3 },
         max_nodes: 20_000,
+        avoid: Vec::new(),
     }
 }
 
@@ -355,10 +356,23 @@ pub fn support_for(world: &World, pos: BlockPos) -> Option<(BlockPos, Face)> {
     })
 }
 
+/// The feet block. Bobbing at the surface, the feet are briefly above the water: the
+/// swimmer is still in the water's top block (it cannot stand on the air above it).
+pub fn feet_block(ctx: &Ctx<'_>) -> BlockPos {
+    use soulbot_world::BlockView;
+    let feet = ctx.world.feet();
+    let water = |p: BlockPos| ctx.world.state(p).is_some_and(soulbot_path::is_water);
+    if ctx.body.in_water && !ctx.body.on_ground && !water(feet) && water(feet.down()) {
+        feet.down()
+    } else {
+        feet
+    }
+}
+
 /// The block the bot stands in for planning: its feet block, or, when it stands on the edge
 /// of a neighbour (no floor right below), the overlapped block that has a floor.
 pub fn standing_block(ctx: &Ctx<'_>) -> BlockPos {
-    let feet = ctx.world.feet();
+    let feet = feet_block(ctx);
     if soulbot_path::can_stand(ctx.world, ctx.data, feet) || !ctx.body.on_ground {
         return feet;
     }

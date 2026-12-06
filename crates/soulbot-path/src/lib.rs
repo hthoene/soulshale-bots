@@ -17,7 +17,7 @@ use soulbot_data::{BlockState, GameData};
 use soulbot_net::BlockPos;
 use soulbot_world::BlockView;
 
-pub use moves::{Terrain, passable, standable};
+pub use moves::{Terrain, is_water, passable, standable};
 
 /// What a step does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -128,6 +128,8 @@ pub struct Options {
     pub max_drop: i32,
     /// Node expansions before the search gives up with the best partial path.
     pub max_nodes: usize,
+    /// Moves (from, to) that failed when tried: the search looks for another way.
+    pub avoid: Vec<(BlockPos, BlockPos)>,
 }
 
 impl Default for Options {
@@ -138,6 +140,7 @@ impl Default for Options {
             scaffold_blocks: 0,
             max_drop: 3,
             max_nodes: 20_000,
+            avoid: Vec::new(),
         }
     }
 }
@@ -246,8 +249,11 @@ pub fn find_path(
         neighbours.clear();
         terrain.neighbours(pos, &mut neighbours);
         for (step, cost) in neighbours.drain(..) {
-            let ng = g + cost;
             let to = step.to;
+            if !opts.avoid.is_empty() && opts.avoid.contains(&(pos, to)) {
+                continue;
+            }
+            let ng = g + cost;
             if seen.get(&to).is_some_and(|e| e.0 <= ng) {
                 continue;
             }

@@ -5,10 +5,12 @@ use soulbot_world::{BlockView, Entity};
 
 use std::collections::VecDeque;
 
+use soulbot_net::BlockPos;
+
 use crate::skills::assess::assess;
 use crate::skills::{
-    CollectDrops, Disengage, Eat, Fight, GoTo, PlaceNearby, Respawn, Retreat, Shelter, Sleep,
-    is_threat, tactics,
+    CollectDrops, Disengage, Eat, Fight, GoTo, PlaceNearby, Respawn, Retreat, SealWater, Shelter,
+    Sleep, is_threat, leak, tactics,
 };
 use crate::{Ctx, Skill, Status};
 
@@ -17,6 +19,7 @@ use crate::{Ctx, Skill, Status};
 pub enum Kind {
     Respawn,
     EscapeLava,
+    Seal,
     Surface,
     AvoidCreeper,
     Shelter,
@@ -29,13 +32,14 @@ pub enum Kind {
     Collect,
 }
 
-const KINDS: usize = 12;
+const KINDS: usize = 13;
 
 impl Kind {
     /// All reflexes in priority order.
     pub const ALL: [Kind; KINDS] = [
         Kind::Respawn,
         Kind::EscapeLava,
+        Kind::Seal,
         Kind::Surface,
         Kind::AvoidCreeper,
         Kind::Shelter,
@@ -53,6 +57,7 @@ impl Kind {
         match self {
             Kind::Respawn => "respawn",
             Kind::EscapeLava => "lava",
+            Kind::Seal => "seal",
             Kind::Surface => "air",
             Kind::AvoidCreeper => "creeper",
             Kind::Shelter => "shelter",
@@ -192,6 +197,8 @@ fn kind(name: &str) -> Result<Kind, String> {
 pub enum Want {
     Respawn,
     EscapeLava,
+    /// Water pours in here: a block stops it.
+    Seal(BlockPos),
     Surface,
     AvoidCreeper(i32),
     Shelter,
@@ -209,6 +216,7 @@ impl Want {
         match self {
             Want::Respawn => Kind::Respawn,
             Want::EscapeLava => Kind::EscapeLava,
+            Want::Seal(_) => Kind::Seal,
             Want::Surface => Kind::Surface,
             Want::AvoidCreeper(_) => Kind::AvoidCreeper,
             Want::Shelter => Kind::Shelter,
@@ -232,10 +240,45 @@ impl Want {
         }
     }
 
+    /// Why the reflex wants to run, for the bot's log.
+    pub fn reason(&self, ctx: &Ctx<'_>) -> String {
+        let w = ctx.world;
+        let mob = |id: &i32| {
+            w.entities.get(id).map_or_else(
+                || format!("entity {id}"),
+                |e| {
+                    format!(
+                        "{} {:.1} blocks away",
+                        e.name(),
+                        e.dist_sq(ctx.body.pos).sqrt()
+                    )
+                },
+            )
+        };
+        let health = w.player.health;
+        let feet = w.feet();
+        match self {
+            Want::Respawn => "dead".to_owned(),
+            Want::EscapeLava => format!("in lava at {feet}"),
+            Want::Seal(p) => format!("water pours in at {feet}, sealing it at {p}"),
+            Want::Surface => format!("head under water at {feet}"),
+            Want::AvoidCreeper(id) => format!("creeper: {}", mob(id)),
+            Want::Shelter => format!("losing a fight (health {health:.0}), digging in"),
+            Want::Flee(id) => format!("health {health:.0}, fleeing {}", mob(id)),
+            Want::Retreat(id) => format!("health {health:.0}, odds bad against {}", mob(id)),
+            Want::Fight(id) => format!("threat: {}", mob(id)),
+            Want::Eat => format!("food {}, health {health:.0}", w.player.food),
+            Want::Sleep => "night and a bed nearby".to_owned(),
+            Want::Torch(_) => format!("dark around {feet}"),
+            Want::Collect => "drops nearby".to_owned(),
+        }
+    }
+
     pub fn into_skill(self) -> Box<dyn Skill> {
         match self {
             Want::Respawn => Box::new(Respawn::default()),
             Want::EscapeLava => Box::new(Escape::default()),
+            Want::Seal(p) => Box::new(SealWater::new(p)),
             Want::Surface => Box::new(Surface),
             Want::AvoidCreeper(id) => Box::new(Retreat::new(id, 8.0)),
             Want::Shelter => Box::new(Shelter::new()),
@@ -311,6 +354,16 @@ impl Reflexes {
         }
         if ctx.body.in_lava && ok(Kind::EscapeLava) {
             return Some(Want::EscapeLava);
+        }
+        if current == Some(Kind::Seal) {
+            // The seal ends itself (placed, or failed).
+            return Some(Want::Seal(ctx.world.feet()));
+        }
+        if ok(Kind::Seal)
+            && t.is_multiple_of(10)
+            && let Some(p) = leak(ctx)
+        {
+            return Some(Want::Seal(p));
         }
         if ctx.body.eyes_in_water && ok(Kind::Surface) {
             return Some(Want::Surface);
