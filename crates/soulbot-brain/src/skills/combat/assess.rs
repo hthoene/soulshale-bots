@@ -113,6 +113,13 @@ fn armor(world: &World) -> (f64, f64) {
     out
 }
 
+/// Armoured (half the armour points of full iron or more) with a shield: such a bot holds
+/// its ground. Running from melee mobs only gives them free hits from behind until it is
+/// cornered, while behind the shield it takes little and keeps hitting back.
+pub fn holds_ground(world: &World) -> bool {
+    gear::has_shield(world) && armor(world).0 >= 8.0
+}
+
 /// The share of a hit of `damage` that gets through armour (Vanilla's armour formula).
 pub fn armor_factor(armor: f64, toughness: f64, damage: f64) -> f64 {
     let eff = (armor - damage / (2.0 + toughness / 4.0))
