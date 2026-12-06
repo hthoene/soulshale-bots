@@ -1,0 +1,385 @@
+//! `soulbot`: run bots, serve the control API, speak MCP, compare servers.
+
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use clap::{Args, Parser, Subcommand};
+use serde_json::{Value, json};
+use soulbot::bot::Shared;
+use soulbot::compare::{self, CompareSpec, parse_addr};
+use soulbot::fleet::{Defaults, Fleet, goal_spec, seed_of};
+use soulbot_control::Backend;
+
+#[derive(Debug, Parser)]
+#[command(name = "soulbot", version, about = "Seeded Minecraft Java test bots")]
+struct Cli {
+    #[command(subcommand)]
+    command: Cmd,
+}
+
+#[derive(Debug, Args, Clone)]
+struct ServerArgs {
+    /// Server to join (offline mode), host:port.
+    #[arg(long, default_value = "127.0.0.1:25565")]
+    server: String,
+    /// Chunk radius the bots ask for.
+    #[arg(long, default_value_t = 4)]
+    view_distance: i8,
+    /// Milliseconds between the logins of bots spawned together.
+    #[arg(long, default_value_t = 100)]
+    stagger_ms: u64,
+    /// Turn off reflexes (eat, flee, fight, sleep, …).
+    #[arg(long)]
+    no_reflexes: bool,
+}
+
+#[derive(Debug, Subcommand)]
+enum Cmd {
+    /// Spawn bots with a goal and print their log.
+    Run {
+        #[command(flatten)]
+        server: ServerArgs,
+        #[arg(long, default_value = "Bot")]
+        name: String,
+        #[arg(long, default_value_t = 1)]
+        count: u64,
+        /// Seed (default: from the name); bot i of a group gets seed + i.
+        #[arg(long)]
+        seed: Option<u64>,
+        /// Goal: short form (`obtain:iron_ingot:1`) or JSON.
+        #[arg(long, default_value = "idle")]
+        goal: String,
+        /// Per-tick record: a file for one bot, a directory for several.
+        #[arg(long)]
+        record: Option<PathBuf>,
+        /// Also serve the JSON API on this address.
+        #[arg(long)]
+        tcp: Option<SocketAddr>,
+        /// Also serve HTTP (API, events, MCP) on this address.
+        #[arg(long)]
+        http: Option<SocketAddr>,
+        /// Exit when every bot finished or failed its goal.
+        #[arg(long)]
+        exit_when_done: bool,
+        /// Print memory use every this many seconds.
+        #[arg(long)]
+        memory_every: Option<u64>,
+        /// Print only goal results, deaths and ends.
+        #[arg(long)]
+        quiet: bool,
+    },
+    /// Serve the control API (JSON lines over TCP, optionally HTTP) without bots.
+    Serve {
+        #[command(flatten)]
+        server: ServerArgs,
+        #[arg(long, default_value = "127.0.0.1:7070")]
+        tcp: SocketAddr,
+        #[arg(long)]
+        http: Option<SocketAddr>,
+    },
+    /// MCP server over stdio (and optionally streamable HTTP).
+    Mcp {
+        #[command(flatten)]
+        server: ServerArgs,
+        #[arg(long)]
+        http: Option<SocketAddr>,
+    },
+    /// Call a running `soulbot serve`: `soulbot ctl status bot=Bot`, `soulbot ctl logs`.
+    Ctl {
+        #[arg(long, default_value = "127.0.0.1:7070")]
+        addr: String,
+        /// Method (tool name) or `logs`.
+        method: String,
+        /// Parameters as key=value (values that parse as JSON are JSON) or one JSON object.
+        params: Vec<String>,
+    },
+    /// Run the same bot on two servers and report the first tick where they differ.
+    Compare {
+        #[arg(long)]
+        a: String,
+        #[arg(long)]
+        b: String,
+        #[arg(long, default_value = "Compare")]
+        name: String,
+        #[arg(long)]
+        seed: Option<u64>,
+        #[arg(long, default_value = "explore")]
+        goal: String,
+        #[arg(long, default_value_t = 1200)]
+        ticks: u64,
+        /// Position tolerance in thousandths of a block.
+        #[arg(long, default_value_t = 0)]
+        tolerance: i64,
+        #[arg(long, default_value_t = 4)]
+        view_distance: i8,
+        /// Keep both records here.
+        #[arg(long)]
+        out_dir: Option<PathBuf>,
+        /// A command both bots run before deciding (repeatable; needs operator rights), e.g.
+        /// `--setup "tp @s 0.5 100 0.5 0 0" --setup "time set 1000"`.
+        #[arg(long)]
+        setup: Vec<String>,
+    },
+    /// Compare two record files.
+    Diff {
+        a: PathBuf,
+        b: PathBuf,
+        #[arg(long, default_value_t = 0)]
+        tolerance: i64,
+    },
+    /// List the goal types.
+    Goals,
+}
+
+fn main() {
+    let cli = Cli::parse();
+    let rt = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(e) => {
+            eprintln!("runtime: {e}");
+            std::process::exit(2);
+        }
+    };
+    if let Err(e) = rt.block_on(run(cli.command)) {
+        eprintln!("error: {e}");
+        std::process::exit(1);
+    }
+}
+
+fn fleet(server: &ServerArgs) -> Result<Arc<Fleet>, String> {
+    let (host, port) = parse_addr(&server.server)?;
+    let data = soulbot_data::GameData::load()?;
+    Ok(Fleet::new(
+        Shared::new(data),
+        Defaults {
+            host,
+            port,
+            view_distance: server.view_distance,
+            reflexes: !server.no_reflexes,
+            stagger: Duration::from_millis(server.stagger_ms),
+        },
+    ))
+}
+
+fn listen(fleet: &Arc<Fleet>, tcp: Option<SocketAddr>, http: Option<SocketAddr>) {
+    if let Some(addr) = tcp {
+        let f = Arc::clone(fleet);
+        tokio::spawn(async move {
+            if let Err(e) = soulbot_control::tcp::serve(addr, f).await {
+                eprintln!("tcp api: {e}");
+            }
+        });
+    }
+    if let Some(addr) = http {
+        let f = Arc::clone(fleet);
+        tokio::spawn(async move {
+            if let Err(e) = soulbot_control::http::serve(addr, f).await {
+                eprintln!("http api: {e}");
+            }
+        });
+    }
+}
+
+async fn run(cmd: Cmd) -> Result<(), String> {
+    match cmd {
+        Cmd::Run {
+            server,
+            name,
+            count,
+            seed,
+            goal,
+            record,
+            tcp,
+            http,
+            exit_when_done,
+            memory_every,
+            quiet,
+        } => {
+            let fleet = fleet(&server)?;
+            listen(&fleet, tcp, http);
+            let mut params =
+                json!({"name": name, "count": count, "goal": goal_spec(Some(&json!(goal)))?});
+            if let Some(s) = seed {
+                params["seed"] = json!(s);
+            }
+            if let Some(r) = record {
+                params["record"] = json!(r.display().to_string());
+            }
+            run_bots(&fleet, params, count, exit_when_done, memory_every, quiet).await
+        }
+        Cmd::Serve { server, tcp, http } => {
+            let fleet = fleet(&server)?;
+            listen(&fleet, None, http);
+            eprintln!("control API on {tcp}");
+            soulbot_control::tcp::serve(tcp, fleet).await
+        }
+        Cmd::Mcp { server, http } => {
+            let fleet = fleet(&server)?;
+            listen(&fleet, None, http);
+            soulbot_control::mcp::serve_stdio(fleet).await
+        }
+        Cmd::Ctl {
+            addr,
+            method,
+            params,
+        } => ctl(&addr, &method, &params).await,
+        Cmd::Compare {
+            a,
+            b,
+            name,
+            seed,
+            goal,
+            ticks,
+            tolerance,
+            view_distance,
+            out_dir,
+            setup,
+        } => {
+            let data = soulbot_data::GameData::load()?;
+            let spec = CompareSpec {
+                a: parse_addr(&a)?,
+                b: parse_addr(&b)?,
+                seed: seed.unwrap_or_else(|| seed_of(&name)),
+                name,
+                goal: goal_spec(Some(&json!(goal)))?,
+                ticks,
+                tolerance,
+                view_distance,
+                out_dir,
+                setup,
+            };
+            let result = compare::run(&Shared::new(data), &spec).await?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&result).unwrap_or_default()
+            );
+            Ok(())
+        }
+        Cmd::Diff { a, b, tolerance } => {
+            let read = |p: &PathBuf| {
+                let f = std::fs::File::open(p).map_err(|e| format!("{}: {e}", p.display()))?;
+                soulbot_trace::read_record(std::io::BufReader::new(f))
+                    .map_err(|e| format!("{}: {e}", p.display()))
+            };
+            let result = soulbot_trace::compare(&read(&a)?, &read(&b)?, tolerance);
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&result).unwrap_or_default()
+            );
+            Ok(())
+        }
+        Cmd::Goals => {
+            for (name, help) in soulbot_brain::GoalRegistry::default().list() {
+                println!("{name:10} {help}");
+            }
+            Ok(())
+        }
+    }
+}
+
+/// Spawns the bots and prints their log until they are done (or forever).
+async fn run_bots(
+    fleet: &Arc<Fleet>,
+    params: Value,
+    count: u64,
+    exit_when_done: bool,
+    memory_every: Option<u64>,
+    quiet: bool,
+) -> Result<(), String> {
+    let mut rx = fleet.subscribe();
+    let started = Instant::now();
+    fleet.call("spawn_bot", params).await?;
+    if let Some(secs) = memory_every {
+        let f = Arc::clone(fleet);
+        tokio::spawn(async move {
+            let mut t = tokio::time::interval(Duration::from_secs(secs.max(1)));
+            loop {
+                t.tick().await;
+                if let Ok(m) = f.call("memory", json!({})).await {
+                    println!("memory {m}");
+                }
+            }
+        });
+    }
+    let mut finished = 0u64;
+    loop {
+        let event = match rx.recv().await {
+            Ok(e) => e,
+            Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
+                eprintln!("({n} log lines dropped)");
+                continue;
+            }
+            Err(tokio::sync::broadcast::error::RecvError::Closed) => return Ok(()),
+        };
+        let kind = event.get("kind").and_then(Value::as_str).unwrap_or("");
+        let important = matches!(kind, "goal" | "ended" | "death" | "spawned" | "joined");
+        if !quiet || important {
+            print_event(&event);
+        }
+        if matches!(kind, "goal" | "ended") {
+            finished += 1;
+            if exit_when_done && finished >= count {
+                println!(
+                    "all {count} bots finished after {:.1} s",
+                    started.elapsed().as_secs_f64()
+                );
+                if let Ok(m) = fleet.call("memory", json!({})).await {
+                    println!("memory {m}");
+                }
+                return Ok(());
+            }
+        }
+    }
+}
+
+fn print_event(e: &Value) {
+    let s = |k: &str| e.get(k).and_then(Value::as_str).unwrap_or("").to_owned();
+    let tick = e.get("tick").and_then(Value::as_u64).unwrap_or(0);
+    let kind = s("kind");
+    if kind == "chat" {
+        let sender = e
+            .get("sender")
+            .and_then(Value::as_str)
+            .map(|n| format!("<{n}> "))
+            .unwrap_or_default();
+        println!(
+            "[{tick:>6}] {} {}: {sender}{}",
+            s("bot"),
+            s("chat"),
+            s("text")
+        );
+    } else {
+        println!("[{tick:>6}] {} {kind}: {}", s("bot"), s("text"));
+    }
+}
+
+async fn ctl(addr: &str, method: &str, params: &[String]) -> Result<(), String> {
+    let p = if let [one] = params
+        && one.trim_start().starts_with('{')
+    {
+        serde_json::from_str(one).map_err(|e| e.to_string())?
+    } else {
+        let mut m = serde_json::Map::new();
+        for kv in params {
+            let (k, v) = kv
+                .split_once('=')
+                .ok_or_else(|| format!("{kv}: expected key=value"))?;
+            m.insert(
+                k.to_owned(),
+                serde_json::from_str(v).unwrap_or_else(|_| json!(v)),
+            );
+        }
+        Value::Object(m)
+    };
+    if method == "logs" {
+        return soulbot_control::tcp::follow(addr, p, print_event).await;
+    }
+    let r = soulbot_control::tcp::call(addr, method, p).await?;
+    println!("{}", serde_json::to_string_pretty(&r).unwrap_or_default());
+    Ok(())
+}
