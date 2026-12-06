@@ -6,10 +6,10 @@ use soulbot_net::BlockPos;
 use soulbot_path::Goal as PathGoal;
 use soulbot_world::{BlockView, Entity, World};
 
-use super::assess::{assess, one_at_a_time};
+use super::assess::{self, at_hand, one_at_a_time};
 use super::tactics::{self, Style};
 use super::{Fight, Retreat, is_threat, line_clear, retreat};
-use crate::skills::{Digger, GoTo, Place};
+use crate::skills::{Digger, Eat, GoTo, Place};
 use crate::util;
 use crate::{Ctx, Skill, Status};
 
@@ -70,43 +70,67 @@ impl Disengage {
 
     /// Picks where to go: cover from shooters, a dead end against melee mobs, else running.
     fn plan(&self, ctx: &Ctx<'_>, threats: &[&Entity]) -> Result<Mode, String> {
-        let me = ctx.body.pos;
-        let melee: Vec<&Entity> = threats
-            .iter()
-            .copied()
-            .filter(|e| !shooter(e) && e.dist_sq(me) < 144.0)
-            .collect();
-        let shooters: Vec<&Entity> = threats.iter().copied().filter(|e| shooter(e)).collect();
-        if melee.is_empty()
-            && let Some(p) = cover_spot(ctx, &shooters, &self.tried)
-        {
-            return Ok(Mode::Cover(p));
-        }
-        // A dead end only helps when the bot beats them one by one.
-        if !melee.is_empty()
-            && one_at_a_time(ctx).ratio < 1.0
-            && let Some(p) = choke_spot(ctx, &melee, &shooters, &self.tried)
-        {
-            return Ok(Mode::Choke(p));
-        }
-        if threats.iter().all(|e| tactics::can_outrun(e.name())) && room_to_run(ctx, threats) {
-            return Ok(Mode::Run);
-        }
-        Err("cannot run from them and no cover nearby".to_owned())
+        plan(ctx, threats, &self.tried)
+    }
+
+    /// Whether the bot has somewhere to get away to from the threats around it.
+    pub fn possible(ctx: &Ctx<'_>) -> bool {
+        let threats = ctx
+            .world
+            .nearby_entities(16.0, |e| is_threat(e, ctx.world, ctx.tick));
+        !threats.is_empty() && plan(ctx, &threats, &[]).is_ok()
     }
 }
 
-/// Whether there is open ground to run on: 24 blocks away from the threats without a wall,
-/// a drop or a hazard (running into a corner only gets the bot hit from behind).
+fn plan(ctx: &Ctx<'_>, threats: &[&Entity], tried: &[BlockPos]) -> Result<Mode, String> {
+    let me = ctx.body.pos;
+    let melee: Vec<&Entity> = threats
+        .iter()
+        .copied()
+        .filter(|e| !shooter(e) && e.dist_sq(me) < 144.0)
+        .collect();
+    let shooters: Vec<&Entity> = threats.iter().copied().filter(|e| shooter(e)).collect();
+    // Cover only helps against shooters alone: melee mobs on the way find the bot there.
+    if threats.iter().all(|e| shooter(e))
+        && let Some(p) = cover_spot(ctx, &shooters, tried)
+    {
+        return Ok(Mode::Cover(p));
+    }
+    // A dead end only helps when the bot beats them one by one.
+    if !melee.is_empty()
+        && one_at_a_time(ctx).ratio < 1.0
+        && let Some(p) = choke_spot(ctx, &melee, &shooters, tried)
+    {
+        return Ok(Mode::Choke(p));
+    }
+    if threats.iter().all(|e| tactics::can_outrun(e.name())) && room_to_run(ctx, threats) {
+        return Ok(Mode::Run);
+    }
+    Err("cannot run from them and no cover nearby".to_owned())
+}
+
+/// Whether there is open ground to run on, away from the threats without a wall, a drop or a
+/// hazard, far enough to get out of their follow range (running into a corner only gets the
+/// bot hit from behind, and mobs that still follow catch up again).
 fn room_to_run(ctx: &Ctx<'_>, threats: &[&Entity]) -> bool {
     let w = ctx.world;
+    let me = ctx.body.pos;
+    let nearest = threats
+        .iter()
+        .map(|e| e.dist_sq(me).sqrt())
+        .fold(f64::INFINITY, f64::min);
+    let follow = threats
+        .iter()
+        .map(|e| assess::follow_range(e))
+        .fold(16.0, f64::max);
+    let need = (follow + 4.0 - nearest).clamp(16.0, 48.0);
     let dry = !ctx.body.in_water;
     let from: Vec<[f64; 3]> = threats.iter().map(|e| e.pos).collect();
     let Some((dx, dz)) = retreat::escape_dir(w, ctx.body.pos, &from, dry) else {
         return false;
     };
     let mut p = ctx.body.pos;
-    for _ in 0..15 {
+    for _ in 0..(need / 1.6).ceil() as usize {
         if !retreat::safe_step(w, p, dx, dz, dry) {
             return false;
         }
@@ -181,8 +205,9 @@ fn cover_spot(ctx: &Ctx<'_>, shooters: &[&Entity], tried: &[BlockPos]) -> Option
     })
 }
 
-/// The nearest dead end (walls on three sides, two blocks high) the bot reaches before the
-/// melee mobs do, out of the shooters' sight.
+/// The nearest dead end the bot reaches before the melee mobs do, out of the shooters'
+/// sight: walls on three sides, and the way in walled on both sides too (a mob reaches a
+/// player diagonally, so a gap only one block deep lets three hit at once).
 fn choke_spot(
     ctx: &Ctx<'_>,
     melee: &[&Entity],
@@ -192,15 +217,17 @@ fn choke_spot(
     let w = ctx.world;
     let me = ctx.body.pos;
     spots(ctx, 10, tried).into_iter().find(|&p| {
-        let walls = [(1, 0), (-1, 0), (0, 1), (0, -1)]
-            .iter()
-            .filter(|&&(x, z)| {
-                let side = p.offset(x, 0, z);
-                solid(w, side) || solid(w, side.up())
-            })
-            .count();
+        let wall = |q: BlockPos| solid(w, q) || solid(w, q.up());
+        let open: Vec<(i32, i32)> = [(1, 0), (-1, 0), (0, 1), (0, -1)]
+            .into_iter()
+            .filter(|&(x, z)| !wall(p.offset(x, 0, z)))
+            .collect();
+        let narrow = match open.as_slice() {
+            &[(x, z)] => wall(p.offset(x + z, 0, z + x)) && wall(p.offset(x - z, 0, z - x)),
+            _ => false,
+        };
         let mine = dist(me, p);
-        walls == 3
+        narrow
             && melee.iter().all(|m| dist(m.pos, p) > mine + 1.5)
             && shooters.iter().all(|s| {
                 let seye = [s.pos[0], s.pos[1] + s.height() * 0.85, s.pos[2]];
@@ -236,7 +263,7 @@ impl Skill for Disengage {
             self.stop_parts(ctx);
             return Status::Done;
         }
-        if !threats.is_empty() && ctx.tick.is_multiple_of(10) && assess(ctx).ratio < WINNABLE {
+        if !threats.is_empty() && ctx.tick.is_multiple_of(10) && at_hand(ctx).ratio < WINNABLE {
             // Healed, or fewer of them: back to the fight (the fight reflex takes over).
             self.stop_parts(ctx);
             return Status::Done;
@@ -370,6 +397,9 @@ pub struct Shelter {
     cover: Option<Place>,
     closed: bool,
     out: Option<GoTo>,
+    eat: Option<Eat>,
+    /// No eating before this tick (after eating failed).
+    eat_after: u64,
     quiet: u32,
     waited: u32,
     started: u64,
@@ -386,6 +416,8 @@ impl Shelter {
             cover: None,
             closed: false,
             out: None,
+            eat: None,
+            eat_after: 0,
             quiet: 0,
             waited: 0,
             started: 0,
@@ -424,6 +456,26 @@ impl Shelter {
                     .iter()
                     .all(|&(x, z)| firm(p.offset(x, 0, z)))
         }) && firm(feet.offset(0, -DEPTH - 1, 0))
+    }
+
+    /// Whether the shelter is closed before the nearest melee mob gets to the bot: digging
+    /// the three blocks with what it carries, getting into the middle and placing the lid.
+    pub fn in_time(ctx: &Ctx<'_>) -> bool {
+        let w = ctx.world;
+        let feet = w.feet();
+        let dig: u32 = (1..=DEPTH)
+            .filter_map(|d| {
+                let s = w.state(feet.offset(0, -d, 0))?;
+                soulbot_data::break_ticks(ctx.data, util::best_tool(w, ctx.data, s), s)
+            })
+            .sum();
+        let secs = f64::from(dig) / 20.0 + 1.5;
+        let me = ctx.body.pos;
+        w.nearby_entities(32.0, |e| {
+            is_threat(e, w, ctx.tick) && tactics::style(e.name()) != Style::Ranged
+        })
+        .iter()
+        .all(|e| (e.dist_sq(me).sqrt() - 1.5) / assess::approach_speed(e) > secs)
     }
 }
 
@@ -471,6 +523,26 @@ impl Skill for Shelter {
                 Status::Done => Status::Done,
                 Status::Failed(e) => Status::Failed(format!("cannot climb out: {e}")),
             };
+        }
+        let c = top.bottom_center();
+        if (c[0] - ctx.body.pos[0]).hypot(c[2] - ctx.body.pos[2]) > 1.5 || feet.y > top.y + 1 {
+            // Pushed or teleported away: this hole is no shelter any more.
+            return Status::Failed("moved away from the shelter".to_owned());
+        }
+        if !self.closed && feet.y >= top.y - 1 {
+            let me = ctx.body.pos;
+            let found = !ctx
+                .world
+                .nearby_entities(3.0, |e| {
+                    is_threat(e, ctx.world, ctx.tick)
+                        && tactics::style(e.name()) != Style::Ranged
+                        && (e.pos[1] - me[1]).abs() < 2.0
+                })
+                .is_empty();
+            if found {
+                // Caught while still within reach: fighting back beats being hit while digging.
+                return Status::Failed("found while digging in".to_owned());
+            }
         }
         let bottom = top.offset(0, -DEPTH, 0);
         if !self.closed
@@ -526,14 +598,33 @@ impl Skill for Shelter {
                 Status::Failed(e) => return Status::Failed(e),
             }
         }
-        // Waiting: until nothing threatens within 12 blocks for a while, or day comes.
+        // Waiting: eat to keep healing, until nothing threatens within 12 blocks for a while
+        // (when still weak: nothing within 32, mobs that only wandered off come back), or day
+        // comes.
+        let p = &ctx.world.player;
+        let hungry = p.food <= 14 || (p.health < 20.0 && p.food < 20);
+        let can_eat = ctx.tick >= self.eat_after && util::food_to_eat(ctx.world).is_some();
+        if self.eat.is_some() || (hungry && can_eat) {
+            let eat = self.eat.get_or_insert_with(Eat::default);
+            match eat.tick(ctx) {
+                Status::Running => return Status::Running,
+                Status::Done => {}
+                Status::Failed(_) => self.eat_after = ctx.tick + 200,
+            }
+            self.eat = None;
+        }
         let threats = ctx
             .world
             .nearby_entities(12.0, |e| is_threat(e, ctx.world, ctx.tick))
             .len();
         self.quiet = if threats == 0 { self.quiet + 1 } else { 0 };
         let day = !ctx.world.is_night() && threats == 0;
-        if self.quiet > 100 || day || ctx.tick > self.started + 12_000 {
+        let ready = ctx.world.player.health >= 12.0
+            || ctx
+                .world
+                .nearby_entities(32.0, |e| is_threat(e, ctx.world, ctx.tick))
+                .is_empty();
+        if (self.quiet > 100 && ready) || day || ctx.tick > self.started + 12_000 {
             self.out = Some(GoTo::new(PathGoal::Block(top), "out of the shelter"));
         }
         Status::Running

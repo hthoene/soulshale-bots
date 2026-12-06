@@ -381,31 +381,43 @@ impl Reflexes {
         if current == Some(Kind::Retreat) {
             return Some(Want::Retreat(0));
         }
+        // The odds are judged every few ticks (finding a way out looks at the ground around).
+        let judge = (ok(Kind::Retreat) || ok(Kind::Shelter)) && t.is_multiple_of(5);
+        let shelter = |ratio: f64| {
+            ok(Kind::Shelter)
+                && ratio >= HOPELESS
+                && !(ok(Kind::Retreat) && Disengage::possible(ctx))
+                && Shelter::in_time(ctx)
+                && Shelter::possible(ctx)
+        };
+        // Hopeless odds against mobs still on their way: dig in before they arrive (unless
+        // there is somewhere to get away to).
+        if judge
+            && !w.nearby_entities(16.0, |e| is_threat(e, w, t)).is_empty()
+            && shelter(assess(ctx).ratio)
+        {
+            return Some(Want::Shelter);
+        }
         let (id, outrun) = w
             .nearby_entities(16.0, |e| {
                 (is_threat(e, w, t) || (e.name() == "creeper" && fight_creeper(e))) && engage(e)
             })
             .first()
             .map(|e| (e.id, tactics::can_outrun(e.name())))?;
-        if ok(Kind::Retreat) || ok(Kind::Shelter) {
+        if judge {
             let odds = assess(ctx);
             // Hysteresis: a running fight goes on a little longer than one starts.
             let limit = if fighting { 1.3 } else { 1.0 };
             let losing = self.health_lost(health) >= 6.0 && odds.ratio >= 0.5;
-            if odds.ratio >= limit || losing {
-                if ok(Kind::Retreat) {
-                    return Some(Want::Retreat(id));
-                }
-                // Retreating failed (or is off): dig in, as the last resort, while no melee
-                // mob is close enough to hit the bot as it digs.
-                let room = w
-                    .nearby_entities(4.0, |e| {
-                        is_threat(e, w, t) && tactics::style(e.name()) != tactics::Style::Ranged
-                    })
-                    .is_empty();
-                if ok(Kind::Shelter) && room && Shelter::possible(ctx) {
-                    return Some(Want::Shelter);
-                }
+            // Getting away only where there is somewhere to go (cover, a real dead end, open
+            // ground); turning the back on mobs in a closed place only gives them free hits.
+            if (odds.ratio >= limit || losing) && ok(Kind::Retreat) && Disengage::possible(ctx) {
+                return Some(Want::Retreat(id));
+            }
+            // Digging in, the last resort, only against a fight that is clearly lost and only
+            // when the hole is closed before a melee mob gets to the bot.
+            if shelter(odds.ratio) {
+                return Some(Want::Shelter);
             }
         }
         if (health <= 8.0 || (fleeing && health < 14.0)) && outrun && ok(Kind::Flee) {
@@ -414,6 +426,10 @@ impl Reflexes {
         can_fight.then_some(Want::Fight(id))
     }
 }
+
+/// The fight odds at which digging in beats fighting (expected damage half again the
+/// health the bot can spend).
+const HOPELESS: f64 = 1.5;
 
 /// Monsters that attack on sight (endermen and piglins only when provoked).
 fn aggressive(e: &Entity) -> bool {
