@@ -284,6 +284,10 @@ impl Brain {
             if let Status::Failed(why) = &status {
                 ctx.out.note(format!("{name} failed: {why}"));
                 self.failures += 1;
+            } else {
+                // Only failures without a success in between end the goal, so long-lived
+                // bots (explore, chat) are not stopped by failures spread over hours.
+                self.failures = 0;
             }
             self.goal.finished(&name, &status);
             self.skill = None;

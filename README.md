@@ -49,7 +49,7 @@ A goal is what a bot works on until it is done. On the command line it has a sho
 | `enchant` | `enchant:iron_pickaxe` | Enchants at a table with lapis lazuli. |
 | `store` / `take` | `take:coal:8` | Puts items into or takes them from the nearest chest or barrel. |
 | `sleep`, `portal` | `sleep` | Sleeps in a bed (placing one it carries); walks into a portal. |
-| `chat` | `chat` | Obeys chat: `<botname|bots> follow me`, `come here`, `stop`, `get <item> [n]`, `mine <block> [n]`, `goto x y z`. |
+| `chat` | `chat`, `{"type":"chat","goal":{…}}` | Obeys chat: `<botname|bots> follow me`, `come here`, `stop`, `continue`, `get <item> [n]`, `mine <block> [n]`, `goto x y z`. With `goal`, works on that goal while no command runs; a finished command or `continue` returns to it. |
 | `sequence` | `{"type":"sequence","goals":[…]}` | Goals one after another. |
 | `idle` | `idle` | Nothing; reflexes still run. |
 

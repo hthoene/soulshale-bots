@@ -79,6 +79,13 @@ fn registry_builds_goals_and_rejects_bad_specs() {
     assert!(r.create(&json!({"type": "no_such_goal"})).is_err());
     let seq = json!({"type": "sequence", "goals": [{"type": "idle"}, {"type": "obtain", "item": "stick"}]});
     assert!(r.create(&seq).unwrap().name().starts_with("sequence"));
+    let chat = json!({"type": "chat", "goal": {"type": "explore"}});
+    assert_eq!(r.create(&chat).unwrap().name(), "chat: explore");
+    // `come here` builds the target from a player's position (decimals).
+    assert!(
+        r.create(&json!({"type": "goto", "x": -4.5, "y": 80.0, "z": 0.5}))
+            .is_ok()
+    );
 }
 
 #[test]
