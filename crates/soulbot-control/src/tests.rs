@@ -68,3 +68,24 @@ fn parses_http_requests() {
         assert_eq!(req.origin.as_deref(), Some("http://localhost:8080"));
     });
 }
+
+#[test]
+fn tool_names_are_unique_and_schemas_are_objects() {
+    let tools = tools();
+    let mut names: Vec<&str> = tools.iter().map(|t| t.name).collect();
+    names.sort_unstable();
+    let n = names.len();
+    names.dedup();
+    assert_eq!(names.len(), n, "duplicate tool names");
+    for t in &tools {
+        assert_eq!(t.schema["type"], "object", "{}", t.name);
+        for r in t.schema["required"].as_array().unwrap() {
+            let key = r.as_str().unwrap();
+            assert!(
+                t.schema["properties"].get(key).is_some(),
+                "{}: required {key} has no property",
+                t.name
+            );
+        }
+    }
+}

@@ -135,15 +135,17 @@ pub enum Event {
         id: i32,
         velocity: [f64; 3],
     },
-    /// The item of an item entity (from `set_entity_data`).
-    EntityItem {
+    /// `set_entity_data`: the item of an item entity, the pose (sleeping, …) and the health
+    /// of a living entity, when the packet carries them.
+    EntityData {
         id: i32,
-        item: ItemStack,
+        item: Option<ItemStack>,
+        pose: Option<i32>,
+        health: Option<f32>,
     },
-    /// Sleeping or other pose changes of an entity, health of a living entity.
-    EntityPose {
-        id: i32,
-        pose: i32,
+    /// A sound at a position.
+    Sound {
+        pos: [f64; 3],
     },
     EntityEvent {
         id: i32,
@@ -352,6 +354,7 @@ fn entities(packet: i32, r: &mut Reader<'_>) -> Result<Option<Event>> {
             }
         }
         id::SET_ENTITY_DATA => return entity_data(r),
+        id::SOUND => sound(r)?,
         id::ENTITY_EVENT => Event::EntityEvent {
             id: r.i32()?,
             event: r.u8()?,
@@ -570,37 +573,64 @@ fn section_blocks(r: &mut Reader<'_>) -> Result<Event> {
     Ok(Event::SectionBlocks { section, changes })
 }
 
-/// Entity data: only the item of item entities and the pose are read; decoding stops at the
-/// first value of a type it does not know (the rest is not needed).
+/// `LivingEntity.DATA_HEALTH_ID`.
+const HEALTH_INDEX: u8 = 9;
+
+/// Entity data: the item of item entities, the pose and the health (index 9 as a float; the
+/// world model keeps it for living entities only). Decoding stops at the first value of a
+/// type it does not know; what was read before is kept.
 fn entity_data(r: &mut Reader<'_>) -> Result<Option<Event>> {
-    let entity = r.varint()?;
+    let id = r.varint()?;
+    let (mut item, mut pose, mut health) = (None, None, None);
     loop {
         let index = r.u8()?;
         if index == 0xFF {
-            return Ok(None);
+            break;
         }
-        let kind = r.varint()?;
-        match kind {
-            0 => r.skip(1)?,
+        match r.varint()? {
+            0 | 8 => r.skip(1)?,
             1 | 12 | 14 | 19 => {
                 r.varint()?;
             }
             2 => {
                 r.varlong()?;
             }
-            3 => r.skip(4)?,
-            7 => {
-                let item = ItemStack::decode_plain(r)?;
-                return Ok(Some(Event::EntityItem { id: entity, item }));
+            3 => {
+                let v = r.f32()?;
+                if index == HEALTH_INDEX {
+                    health = Some(v);
+                }
             }
-            8 => r.skip(1)?,
-            20 => {
-                let pose = r.varint()?;
-                return Ok(Some(Event::EntityPose { id: entity, pose }));
-            }
-            _ => return Ok(None),
+            7 => item = Some(ItemStack::decode_plain(r)?),
+            20 => pose = Some(r.varint()?),
+            _ => break,
         }
     }
+    if item.is_none() && pose.is_none() && health.is_none() {
+        return Ok(None);
+    }
+    Ok(Some(Event::EntityData {
+        id,
+        item,
+        pose,
+        health,
+    }))
+}
+
+/// `sound`: only the position (`Holder<SoundEvent>` by id or inline, then the source).
+fn sound(r: &mut Reader<'_>) -> Result<Event> {
+    if r.varint()? == 0 {
+        let _name = r.string(32767)?;
+        if r.u8()? != 0 {
+            r.skip(4)?;
+        }
+    }
+    let _source = r.varint()?;
+    let mut c = [0.0; 3];
+    for v in &mut c {
+        *v = f64::from(r.i32()?) / 8.0;
+    }
+    Ok(Event::Sound { pos: c })
 }
 
 fn container_content(r: &mut Reader<'_>) -> Result<Event> {

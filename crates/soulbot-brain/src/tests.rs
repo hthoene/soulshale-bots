@@ -112,3 +112,25 @@ fn planner_explores_when_nothing_is_known() {
         other => panic!("{other:?}"),
     }
 }
+
+#[test]
+fn reflex_switches_parse() {
+    use crate::reflex::{Kind, Switches};
+    let all = Switches::ALL;
+    assert_eq!(all.apply(&json!(false)).unwrap(), Switches::NONE);
+    assert_eq!(all.apply(&json!("none")).unwrap(), Switches::NONE);
+    let only = all.apply(&json!("respawn,eat")).unwrap();
+    assert_eq!(only.names(), vec!["respawn", "eat"]);
+    assert_eq!(all.apply(&json!(["respawn", "eat"])).unwrap(), only);
+    let without = all.apply(&json!("-fight,-flee")).unwrap();
+    assert!(!without.is_on(Kind::Fight) && !without.is_on(Kind::Flee));
+    assert!(without.is_on(Kind::Eat));
+    assert_eq!(all.apply(&json!("all,-fight,-flee")).unwrap(), without);
+    let changed = only.apply(&json!({"eat": false, "pickup": true})).unwrap();
+    assert_eq!(changed.names(), vec!["respawn", "pickup"]);
+    assert!(all.apply(&json!("fly")).is_err());
+    assert!(all.apply(&json!({"eat": 1})).is_err());
+    for k in Kind::ALL {
+        assert_eq!(Kind::from_name(k.name()), Some(k));
+    }
+}

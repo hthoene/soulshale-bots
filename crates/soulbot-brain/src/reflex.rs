@@ -24,6 +24,158 @@ pub enum Kind {
 
 const KINDS: usize = 10;
 
+impl Kind {
+    /// All reflexes in priority order.
+    pub const ALL: [Kind; KINDS] = [
+        Kind::Respawn,
+        Kind::EscapeLava,
+        Kind::Surface,
+        Kind::AvoidCreeper,
+        Kind::Flee,
+        Kind::Fight,
+        Kind::Eat,
+        Kind::Sleep,
+        Kind::Torch,
+        Kind::Collect,
+    ];
+
+    /// The name used by the API and the command line.
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::Respawn => "respawn",
+            Kind::EscapeLava => "lava",
+            Kind::Surface => "air",
+            Kind::AvoidCreeper => "creeper",
+            Kind::Flee => "flee",
+            Kind::Fight => "fight",
+            Kind::Eat => "eat",
+            Kind::Sleep => "sleep",
+            Kind::Torch => "torch",
+            Kind::Collect => "pickup",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Kind> {
+        Kind::ALL.into_iter().find(|k| k.name() == name)
+    }
+
+    fn bit(self) -> u16 {
+        1 << (self as u16)
+    }
+}
+
+/// Which reflexes are switched on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Switches(u16);
+
+impl Default for Switches {
+    fn default() -> Self {
+        Self::ALL
+    }
+}
+
+impl Switches {
+    pub const ALL: Switches = Switches((1 << KINDS) - 1);
+    pub const NONE: Switches = Switches(0);
+
+    pub fn is_on(self, k: Kind) -> bool {
+        self.0 & k.bit() != 0
+    }
+
+    pub fn set(&mut self, k: Kind, on: bool) {
+        if on {
+            self.0 |= k.bit();
+        } else {
+            self.0 &= !k.bit();
+        }
+    }
+
+    pub fn any(self) -> bool {
+        self.0 != 0
+    }
+
+    /// Names of the reflexes that are on.
+    pub fn names(self) -> Vec<&'static str> {
+        Kind::ALL
+            .into_iter()
+            .filter(|k| self.is_on(*k))
+            .map(Kind::name)
+            .collect()
+    }
+
+    /// Applies a switch spec to `self`:
+    /// - `true`/`false`, `"all"`/`"none"`: everything on or off;
+    /// - a list of names (array or `"respawn,eat"`): exactly these on;
+    /// - `"-fight,-flee"` or `"all,-fight"`: changes (a leading `-` switches off);
+    /// - an object `{"fight": false, "eat": true}`: changes.
+    pub fn apply(self, spec: &serde_json::Value) -> Result<Switches, String> {
+        use serde_json::Value;
+        match spec {
+            Value::Bool(true) => Ok(Switches::ALL),
+            Value::Bool(false) => Ok(Switches::NONE),
+            Value::String(s) => self.apply_str(s),
+            Value::Array(items) => {
+                let mut out = Switches::NONE;
+                for i in items {
+                    let name = i.as_str().ok_or("reflex names are strings")?;
+                    out.set(kind(name)?, true);
+                }
+                Ok(out)
+            }
+            Value::Object(map) => {
+                let mut out = self;
+                for (name, on) in map {
+                    let on = on
+                        .as_bool()
+                        .ok_or_else(|| format!("{name}: expected true or false"))?;
+                    if name == "all" {
+                        out = if on { Switches::ALL } else { Switches::NONE };
+                    } else {
+                        out.set(kind(name)?, on);
+                    }
+                }
+                Ok(out)
+            }
+            _ => Err("reflexes: expected a bool, names or {name: bool}".to_owned()),
+        }
+    }
+
+    fn apply_str(self, spec: &str) -> Result<Switches, String> {
+        let tokens: Vec<&str> = spec
+            .split([',', ' '])
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .collect();
+        // A bare name first means "exactly these"; changes only start from the current set.
+        let mut out = match tokens.first() {
+            Some(t) if !t.starts_with(['-', '+']) && !matches!(*t, "all" | "none") => {
+                Switches::NONE
+            }
+            _ => self,
+        };
+        for t in tokens {
+            match t {
+                "all" => out = Switches::ALL,
+                "none" => out = Switches::NONE,
+                _ => match t.strip_prefix('-') {
+                    Some(name) => out.set(kind(name)?, false),
+                    None => out.set(kind(t.trim_start_matches('+'))?, true),
+                },
+            }
+        }
+        Ok(out)
+    }
+}
+
+fn kind(name: &str) -> Result<Kind, String> {
+    Kind::from_name(name).ok_or_else(|| {
+        format!(
+            "unknown reflex {name:?} (one of {})",
+            Kind::ALL.map(Kind::name).join(", ")
+        )
+    })
+}
+
 /// A reflex that wants to run, with what it needs.
 #[derive(Debug)]
 pub enum Want {
@@ -72,19 +224,10 @@ impl Want {
 }
 
 /// Which reflexes may run, and when they were last given up.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct Reflexes {
-    pub enabled: [bool; KINDS],
+    pub switches: Switches,
     cooldown_until: [u64; KINDS],
-}
-
-impl Default for Reflexes {
-    fn default() -> Self {
-        Self {
-            enabled: [true; KINDS],
-            cooldown_until: [0; KINDS],
-        }
-    }
 }
 
 fn index(k: Kind) -> usize {
@@ -100,7 +243,7 @@ impl Reflexes {
     }
 
     fn ready(&self, kind: Kind, tick: u64) -> bool {
-        self.enabled.get(index(kind)).copied().unwrap_or(false)
+        self.switches.is_on(kind)
             && self
                 .cooldown_until
                 .get(index(kind))
@@ -112,6 +255,8 @@ impl Reflexes {
         let w = ctx.world;
         let t = ctx.tick;
         let ok = |k: Kind| self.ready(k, t);
+        // A reflex switched off while it runs stops.
+        let current = current.filter(|k| self.switches.is_on(*k));
         if w.player.dead {
             return ok(Kind::Respawn).then_some(Want::Respawn);
         }

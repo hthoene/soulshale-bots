@@ -53,10 +53,33 @@ A goal is what a bot works on until it is done. On the command line it has a sho
 | `sequence` | `{"type":"sequence","goals":[…]}` | Goals one after another. |
 | `idle` | `idle` | Nothing; reflexes still run. |
 
-Whatever the goal, **reflexes** come first: respawn after death, get out of lava, swim up for
-air, keep away from creepers, flee when low on health, fight hostile mobs (sword or axe, bow at
-range, shield while the weapon cools down), eat when hungry, sleep at night when a bed is near,
-place torches in dark tunnels and pick up drops. `--no-reflexes` turns them off.
+Whatever the goal, **reflexes** come first. Each can be switched on and off on its own, at
+spawn (`--reflexes`, `reflexes` of `spawn_bot`) and while the bot runs (`set_reflexes`);
+`status` shows which are on.
+
+| Reflex | What it does |
+|---|---|
+| `respawn` | Respawns after death. |
+| `lava` | Gets out of lava. |
+| `air` | Swims up for air. |
+| `creeper` | Keeps away from creepers. |
+| `flee` | Flees from hostile mobs when low on health. |
+| `fight` | Fights hostile mobs (sword or axe, bow at range, shield while the weapon cools down). |
+| `eat` | Eats when hungry. |
+| `sleep` | Sleeps at night when a bed is near. |
+| `torch` | Places torches in dark tunnels. |
+| `pickup` | Picks up drops nearby. |
+
+A switch spec is `true`/`false` (all), names that are on (`respawn,eat` or `["respawn","eat"]`),
+or changes (`-fight,-flee`, `all,-fight`, `{"fight": false}`). `--no-reflexes` turns them all off.
+
+**Humanlike** (on by default): to someone watching, a bot moves like a player. The head turns
+smoothly towards what the bot looks at, follows the walking direction and glances at players,
+mobs and sounds nearby when idle; the arm swings while digging; long straight sprints become
+sprint-jumps; the bot crouches when it places blocks at an edge, pauses briefly between steps
+and answers in chat after a short typing delay. The head only changes what others see: the
+body moves where the brain steers it. Everything comes from the seed. `--no-humanlike`,
+`humanlike: false` at spawn or `set_humanlike` turn it off; compare runs always run without it.
 
 `soulbot goals` lists the goal types with their parameters.
 
@@ -65,12 +88,14 @@ place torches in dark tunnels and pick up drops. `--no-reflexes` turns them off.
 ```sh
 soulbot run      --server host:port --name Bot --count 50 --goal explore --seed 7 \
                  [--record run.jsonl] [--tcp 127.0.0.1:7070] [--http 127.0.0.1:7071] \
-                 [--exit-when-done] [--memory-every 30] [--quiet]
+                 [--exit-when-done] [--memory-every 30] [--quiet] \
+                 [--reflexes -fight,-flee | --no-reflexes] [--no-humanlike]
 soulbot serve    --server host:port [--tcp 127.0.0.1:7070] [--http 127.0.0.1:7071]
 soulbot mcp      --server host:port [--http 127.0.0.1:7071]
 soulbot ctl      status bot=Bot             # call a running `serve`
 soulbot ctl      set_goal bot=Bot goal=obtain:bread:3
 soulbot ctl      logs                       # stream chat, goal changes and notes
+soulbot ctl      break_block bot=Bot x=10 y=64 z=-3   # any method of the API
 soulbot compare  --a host:25565 --b host:25566 --goal obtain:iron_ingot:1 --ticks 2400
 soulbot diff     a.jsonl b.jsonl
 soulbot goals
@@ -85,13 +110,13 @@ Every operation is a method with JSON parameters, the same over every transport:
 
 | Method / tool | Parameters | Result |
 |---|---|---|
-| `spawn_bot` | `name`, `count?`, `seed?`, `goal?`, `host?`, `port?`, `view_distance?`, `record?` | names of the new bots |
+| `spawn_bot` | `name`, `count?`, `seed?`, `goal?`, `host?`, `port?`, `view_distance?`, `record?`, `reflexes?`, `humanlike?` | names of the new bots |
 | `set_goal` | `bot` (`*` = all), `goal` | the goal each bot took |
 | `goals` | | goal types and their help |
-| `list_bots`, `status` | `bot?` | phase, goal, activity, health, food, position, network counters |
+| `list_bots`, `status` | `bot?` | phase, goal, activity, running direct action, reflexes that are on, humanlike, sneak/sprint, health, food, position, network counters |
 | `inventory` | `bot` | slots, totals, held items, the open menu |
 | `where` | `bot` | position, rotation, the block it looks at and stands on, nearby players and entities |
-| `look_at` | `bot`, `x,y,z` or `player` | turns the bot |
+| `look_at` | `bot`, `x,y,z` or an entity (`entity` id/UUID, `player`, `type` = nearest) | turns the bot |
 | `send_chat` | `bot`, `message` | |
 | `run_command` | `bot`, `command` (`msg Alex hi`, `/tell`, any command) | |
 | `suggest` | `bot`, `text` | the server's tab completions |
@@ -99,7 +124,48 @@ Every operation is a method with JSON parameters, the same over every transport:
 | `subscribe` | `bot?`, `kinds?`, `contains?` | a stream of log events (chat, goal results, deaths, notes) |
 | `stop` | `bot` (`*` = all) | |
 | `run_compare` | `a`, `b`, `goal`, `seed`, `ticks`, `setup?`, `tolerance?`, `out_dir?` | the first divergent tick |
+| `set_reflexes` | `bot` (`*` = all), `reflexes` (switch spec) | the reflexes that are on |
+| `set_humanlike` | `bot` (`*` = all), `on` | |
+| `nearby` | `bot`, `type?` (a type, `hostile`, `living`), `name?`, `radius?` (32), `limit?` (32) | entities nearest first: id, UUID, type, name, position, distance, health when known |
+| `block_at` | `bot`, `x,y,z` | block, state id, properties, solid, fluid |
+| `scan` | `bot`, `block` (name or `#tag`), `radius?` (16), `limit?` (32) | positions nearest first |
+| `line_of_sight` | `bot`, `x,y,z` or an entity | clear, distance, the blocking block |
+| `wait_ticks` | `bot`, `ticks` | answers after that many bot ticks |
+| `wait_until` | `bot`, any of `chat_contains`, `position` (+`radius`), `health_below`, `entity_gone`, `idle`, `goal_done`, `ticks`; `timeout?` (600 ticks) | `ok`, the condition that matched, tick |
 | `memory` | | resident MiB, bots, MiB per bot |
+
+### Direct control
+
+Direct actions are single steps carried out tick by tick, without the planner. One runs at a
+time (a new one replaces it); while it runs the goal waits, reflexes still come first. A call
+answers when the action ended (`status` done or failed, `reason`, start and end tick; with
+`wait: false` at once), and each end is logged as an `action` event. For full control of a
+test: goal `idle`, reflexes off, then step with direct actions and `wait_ticks`/`wait_until`.
+
+| Method | Parameters | What it does |
+|---|---|---|
+| `move` | `forward?` (-1..1), `strafe?`, `jump?`, `sneak?`, `sprint?`, `ticks?` (1), `yaw?`, `pitch?` | presses keys for some ticks |
+| `walk_to` | `x`, `z`, `y?`, `sprint?`, `jump?` (true), `tolerance?` (0.3), `max_ticks?` (600) | walks straight there, jumping when blocked |
+| `jump` | `ticks?` (1) | holds jump |
+| `sneak`, `sprint` | `on?` (true) | keeps sneaking or sprinting on or off |
+| `swim` | `direction` (`up`, `down`, `forward`), `ticks?` (20) | |
+| `dismount` | | leaves a vehicle or mount |
+| `stop_moving` | | stops the running action, releases sneak and sprint |
+| `attack` | an entity | one hit |
+| `use_item` | `hand?`, `item?`, `ticks?` (0 = a click) | right click in the air; held for bows and shields |
+| `use_on_block` | `x,y,z`, `face?`, `hand?`, `item?` | right click on a block |
+| `use_on_entity` (`interact`) | an entity, `hand?`, `item?` | trade, mount, leash, name tag, feed, shear, … |
+| `place_block` | `x,y,z`, `item` | places a block in reach |
+| `break_block` | `x,y,z` | breaks a block in reach with the best tool |
+| `consume` | `item?` | eats or drinks until it is used up |
+| `select_slot` | `slot` (0-8) | |
+| `drop_item` | `item?`, `all?` | drops one or the whole stack |
+| `open_container`, `close_container` | `x,y,z` | |
+| `click_slot` | `slot`, `button?`, `mode?` (`pickup`, `shift`, `swap`, `throw`) | a click in the open menu or the inventory |
+| `select_trade` | `index` | |
+| `craft` | `item`, `count?` | in the inventory grid or at a crafting table nearby |
+| `equip` | `item`, `slot?` (`hand`, `offhand`, `armor`) | |
+| `swap_hands`, `respawn` | | |
 
 Transports:
 
@@ -151,7 +217,8 @@ process: the generated tables are static data, the recipes, tags, loot tables an
 are parsed once, and chunk sections are stored palette-packed and interned, so bots in the same
 area hold one copy of each section. A bot keeps only the chunks in its view (the server unloads
 the rest), a bounded chat history and the entities around it; paths and plans are allocated for
-the task at hand and dropped afterwards.
+the task at hand and dropped afterwards. Direct actions, waits and the humanlike layer cost a
+bot nothing while unused (an empty queue, an empty pointer).
 
 Measured with idle bots near the spawn of a Vanilla 26.3 server (resident memory of the whole
 process, including the shared data):

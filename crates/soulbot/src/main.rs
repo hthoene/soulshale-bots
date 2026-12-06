@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use soulbot::bot::Shared;
 use soulbot::compare::{self, CompareSpec, parse_addr};
 use soulbot::fleet::{Defaults, Fleet, goal_spec, seed_of};
+use soulbot_brain::reflex::Switches;
 use soulbot_control::Backend;
 
 #[derive(Debug, Parser)]
@@ -33,6 +34,14 @@ struct ServerArgs {
     /// Turn off reflexes (eat, flee, fight, sleep, …).
     #[arg(long)]
     no_reflexes: bool,
+    /// Reflexes to run: `respawn,eat` (only these), `-fight,-flee` (all but these). Names:
+    /// respawn, lava, air, creeper, flee, fight, eat, sleep, torch, pickup.
+    #[arg(long, conflicts_with = "no_reflexes")]
+    reflexes: Option<String>,
+    /// Exact, machine-like movement: no smooth head turns, glances, arm swings, sprint-jumps,
+    /// pauses or chat delays.
+    #[arg(long)]
+    no_humanlike: bool,
 }
 
 #[derive(Debug, Subcommand)]
@@ -153,6 +162,11 @@ fn main() {
 
 fn fleet(server: &ServerArgs) -> Result<Arc<Fleet>, String> {
     let (host, port) = parse_addr(&server.server)?;
+    let reflexes = match (&server.reflexes, server.no_reflexes) {
+        (_, true) => Switches::NONE,
+        (Some(spec), false) => Switches::ALL.apply(&json!(spec))?,
+        (None, false) => Switches::ALL,
+    };
     let data = soulbot_data::GameData::load()?;
     Ok(Fleet::new(
         Shared::new(data),
@@ -160,7 +174,8 @@ fn fleet(server: &ServerArgs) -> Result<Arc<Fleet>, String> {
             host,
             port,
             view_distance: server.view_distance,
-            reflexes: !server.no_reflexes,
+            reflexes,
+            humanlike: !server.no_humanlike,
             stagger: Duration::from_millis(server.stagger_ms),
         },
     ))

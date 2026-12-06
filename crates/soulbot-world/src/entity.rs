@@ -14,6 +14,8 @@ pub struct Entity {
     /// The stack of an item entity.
     pub item: Option<ItemStack>,
     pub pose: i32,
+    /// Health of a living entity, once the server sent it.
+    pub health: Option<f32>,
     /// Tick of the last time it was hurt (damage event), for fight decisions.
     pub hurt_tick: u64,
 }

@@ -13,6 +13,7 @@
 //! are created from JSON specs through a [`GoalRegistry`]. All randomness comes from the bot's
 //! seeded [`Rng`]; nothing reads the wall clock.
 
+pub mod direct;
 pub mod goals;
 pub mod planner;
 pub mod reflex;
@@ -70,6 +71,8 @@ pub enum Action {
     SwapOffhand,
     /// Drop the whole stack in the main hand.
     DropStack,
+    /// Drop one item of the stack in the main hand.
+    DropOne,
     /// Ask for tab completions of a command line.
     Suggest(String),
 }
@@ -95,6 +98,7 @@ impl Action {
             Action::Rename(n) => format!("rename {n}"),
             Action::SwapOffhand => "swap_offhand".to_owned(),
             Action::DropStack => "drop".to_owned(),
+            Action::DropOne => "drop_one".to_owned(),
             Action::Suggest(t) => format!("suggest {t}"),
         }
     }
@@ -186,15 +190,44 @@ pub enum GoalState {
     Failed { tick: u64, reason: String },
 }
 
+/// Keys held down until switched off again (direct control).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Toggles {
+    pub sneak: bool,
+    pub sprint: bool,
+}
+
+/// How a direct action ended.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DirectResult {
+    pub action: String,
+    pub status: Status,
+    pub started: u64,
+    pub ended: u64,
+}
+
+/// A direct action (from the control API) that runs instead of the goal.
+#[derive(Debug)]
+struct Direct {
+    skill: Box<dyn Skill>,
+    started: u64,
+}
+
 /// The decision maker of one bot.
 #[derive(Debug)]
 pub struct Brain {
     goal: Box<dyn Goal>,
     skill: Option<Box<dyn Skill>>,
     reflex: Option<(reflex::Kind, Box<dyn Skill>)>,
+    direct: Option<Direct>,
+    /// Results of direct actions not yet collected with [`Brain::take_direct_results`].
+    finished: Vec<DirectResult>,
     pub state: GoalState,
-    pub reflexes_enabled: bool,
     pub reflexes: reflex::Reflexes,
+    pub toggles: Toggles,
+    /// Short seeded pauses between steps, like a person (off for exact comparisons).
+    pub humanlike: bool,
+    pause_until: u64,
     failures: u32,
     started: u64,
 }
@@ -205,9 +238,13 @@ impl Brain {
             goal,
             skill: None,
             reflex: None,
+            direct: None,
+            finished: Vec::new(),
             state: GoalState::Active,
-            reflexes_enabled: true,
             reflexes: reflex::Reflexes::default(),
+            toggles: Toggles::default(),
+            humanlike: false,
+            pause_until: 0,
             failures: 0,
             started: 0,
         }
@@ -229,18 +266,85 @@ impl Brain {
         self.goal.name()
     }
 
-    /// The running skill (reflex first).
+    /// The running skill (reflex first, then a direct action).
     pub fn activity(&self) -> String {
         if let Some((_, r)) = &self.reflex {
             return r.name();
+        }
+        if let Some(d) = &self.direct {
+            return d.skill.name();
         }
         self.skill
             .as_ref()
             .map_or_else(|| "idle".to_owned(), |s| s.name())
     }
 
+    /// The running direct action.
+    pub fn direct_action(&self) -> Option<String> {
+        self.direct.as_ref().map(|d| d.skill.name())
+    }
+
+    /// Starts a direct action: it runs instead of the goal (reflexes still come first) until
+    /// it ends; a running one is replaced.
+    pub fn start_direct(&mut self, skill: Box<dyn Skill>, ctx: &mut Ctx<'_>) {
+        let name = skill.name();
+        self.cancel_direct(ctx, &format!("replaced by {name}"));
+        if let Some(mut s) = self.skill.take() {
+            s.cancel(ctx);
+        }
+        self.direct = Some(Direct {
+            skill,
+            started: ctx.tick,
+        });
+    }
+
+    /// Stops the running direct action (it ends as failed with `why`).
+    pub fn cancel_direct(&mut self, ctx: &mut Ctx<'_>, why: &str) {
+        if let Some(mut d) = self.direct.take() {
+            d.skill.cancel(ctx);
+            self.finish_direct(d, Status::Failed(why.to_owned()), ctx.tick);
+        }
+    }
+
+    fn finish_direct(&mut self, d: Direct, status: Status, tick: u64) {
+        self.finished.push(DirectResult {
+            action: d.skill.name(),
+            status,
+            started: d.started,
+            ended: tick,
+        });
+    }
+
+    /// Direct actions that ended since the last call.
+    pub fn take_direct_results(&mut self) -> Vec<DirectResult> {
+        std::mem::take(&mut self.finished)
+    }
+
     pub fn tick(&mut self, ctx: &mut Ctx<'_>) {
-        if self.reflexes_enabled && self.run_reflexes(ctx) {
+        self.decide(ctx);
+        let c = &mut ctx.out.controls;
+        c.sneak |= self.toggles.sneak;
+        c.sprint |= self.toggles.sprint;
+    }
+
+    fn decide(&mut self, ctx: &mut Ctx<'_>) {
+        if (self.reflexes.switches.any() || self.reflex.is_some()) && self.run_reflexes(ctx) {
+            if let Some((kind, _)) = &self.reflex {
+                let why = format!("interrupted by reflex {}", kind.name());
+                self.cancel_direct(ctx, &why);
+            }
+            return;
+        }
+        if let Some(d) = self.direct.as_mut() {
+            let status = d.skill.tick(ctx);
+            if status != Status::Running
+                && let Some(d) = self.direct.take()
+            {
+                self.finish_direct(d, status, ctx.tick);
+            }
+            return;
+        }
+        if ctx.tick < self.pause_until {
             return;
         }
         if self.goal.interrupt(ctx) {
@@ -288,6 +392,9 @@ impl Brain {
                 // Only failures without a success in between end the goal, so long-lived
                 // bots (explore, chat) are not stopped by failures spread over hours.
                 self.failures = 0;
+                if self.humanlike {
+                    self.pause_until = ctx.tick + 3 + ctx.rng.below(12);
+                }
             }
             self.goal.finished(&name, &status);
             self.skill = None;

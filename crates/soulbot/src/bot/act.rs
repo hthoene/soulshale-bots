@@ -78,6 +78,12 @@ impl Bot {
                 soulbot_net::Face::Down,
                 0,
             ),
+            Action::DropOne => out::player_action(
+                DigAction::DropOne,
+                soulbot_net::BlockPos::new(0, 0, 0),
+                soulbot_net::Face::Down,
+                0,
+            ),
             Action::DropStack => out::player_action(
                 DigAction::DropAll,
                 soulbot_net::BlockPos::new(0, 0, 0),
@@ -150,7 +156,12 @@ impl Bot {
         self.sent.since_pos += 1;
         let moved = d[0] * d[0] + d[1] * d[1] + d[2] * d[2] > MOVE_EPSILON_SQ
             || self.sent.since_pos >= POSITION_REMINDER;
-        let rot = self.rot();
+        // Others see the humanlike head; the body moves along its own yaw.
+        let rot = self
+            .human
+            .as_ref()
+            .and_then(|h| h.shown())
+            .unwrap_or_else(|| self.rot());
         let rotated = rot != self.sent.rot;
         let flags = MoveFlags {
             on_ground: self.body.on_ground,

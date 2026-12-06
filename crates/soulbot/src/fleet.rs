@@ -6,16 +6,22 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use soulbot_brain::direct::{Direct, EntityRef};
 use soulbot_brain::goals::parse_spec;
+use soulbot_brain::reflex::Switches;
 use soulbot_control::Backend;
 use tokio::sync::{Mutex, broadcast, mpsc, oneshot};
 use tokio::task::JoinHandle;
 
+use crate::bot::perceive::Perception;
+use crate::bot::wait::Until;
 use crate::bot::{self, BotConfig, Outcome, Query, Record, Request, Shared};
 use crate::compare;
 
 /// How long a query may wait for a bot.
 const QUERY_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a direct action may take before the call gives up waiting (it keeps running).
+const ACTION_TIMEOUT: Duration = Duration::from_secs(330);
 /// Requests a bot may have waiting.
 const QUEUE: usize = 64;
 
@@ -25,7 +31,8 @@ pub struct Defaults {
     pub host: String,
     pub port: u16,
     pub view_distance: i8,
-    pub reflexes: bool,
+    pub reflexes: Switches,
+    pub humanlike: bool,
     /// Pause between the logins of bots spawned together.
     pub stagger: Duration,
 }
@@ -140,13 +147,21 @@ impl Fleet {
         tx: &mpsc::Sender<Request>,
         make: impl FnOnce(oneshot::Sender<T>) -> Request,
     ) -> Result<T, String> {
+        Self::ask_for(tx, QUERY_TIMEOUT, make).await
+    }
+
+    async fn ask_for<T>(
+        tx: &mpsc::Sender<Request>,
+        timeout: Duration,
+        make: impl FnOnce(oneshot::Sender<T>) -> Request,
+    ) -> Result<T, String> {
         let (otx, orx) = oneshot::channel();
         tx.send(make(otx))
             .await
             .map_err(|_| "bot has ended".to_owned())?;
-        tokio::time::timeout(QUERY_TIMEOUT, orx)
+        tokio::time::timeout(timeout, orx)
             .await
-            .map_err(|_| "bot did not answer".to_owned())?
+            .map_err(|_| "bot did not answer in time".to_owned())?
             .map_err(|_| "bot has ended".to_owned())
     }
 
@@ -241,6 +256,10 @@ impl Fleet {
                 None => Record::Off,
             };
             let delay = self.defaults.stagger * u32::try_from(i).unwrap_or(0);
+            let reflexes = match p.get("reflexes") {
+                None | Some(Value::Null) => self.defaults.reflexes,
+                Some(spec) => self.defaults.reflexes.apply(spec)?,
+            };
             self.spawn(BotConfig {
                 name: n.clone(),
                 host: host.clone(),
@@ -248,10 +267,11 @@ impl Fleet {
                 seed,
                 goal: goal.clone(),
                 view_distance: view,
-                reflexes: p
-                    .get("reflexes")
+                reflexes,
+                humanlike: p
+                    .get("humanlike")
                     .and_then(Value::as_bool)
-                    .unwrap_or(self.defaults.reflexes),
+                    .unwrap_or(self.defaults.humanlike),
                 record,
                 max_ticks: None,
                 delay,
@@ -321,8 +341,12 @@ impl Fleet {
 
     async fn look_at(&self, p: &Value) -> Result<Value, String> {
         let tx = self.one(str_arg(p, "bot")?).await?;
-        if let Some(player) = p.get("player").and_then(Value::as_str) {
-            let r = Self::ask(&tx, |o| Request::LookAtPlayer(player.to_owned(), o)).await??;
+        if ["entity", "player", "type"]
+            .iter()
+            .any(|k| p.get(k).is_some())
+        {
+            let r = EntityRef::parse(p)?;
+            let r = Self::ask(&tx, |o| Request::LookAtEntity(r, o)).await??;
             return Ok(json!(r));
         }
         let c = |k: &str| {
@@ -335,6 +359,57 @@ impl Fleet {
             .await
             .map_err(|_| "bot has ended".to_owned())?;
         Ok(json!("ok"))
+    }
+}
+
+impl Fleet {
+    async fn set_reflexes(&self, p: &Value) -> Result<Value, String> {
+        let spec = p.get("reflexes").ok_or("missing \"reflexes\"")?;
+        let mut done = serde_json::Map::new();
+        for (name, tx) in self.targets(str_arg(p, "bot")?).await? {
+            let s = spec.clone();
+            let r = Self::ask(&tx, |o| Request::SetReflexes(s, o))
+                .await
+                .and_then(|r| r);
+            done.insert(name, r.unwrap_or_else(|e| json!({"error": e})));
+        }
+        Ok(Value::Object(done))
+    }
+
+    async fn set_humanlike(&self, p: &Value) -> Result<Value, String> {
+        let on = p
+            .get("on")
+            .and_then(Value::as_bool)
+            .ok_or("missing \"on\"")?;
+        let mut set = Vec::new();
+        for (name, tx) in self.targets(str_arg(p, "bot")?).await? {
+            tx.send(Request::SetHumanlike(on))
+                .await
+                .map_err(|_| "bot has ended".to_owned())?;
+            set.push(name);
+        }
+        Ok(json!({"humanlike": on, "bots": set}))
+    }
+
+    async fn wait(&self, p: &Value, until: Until) -> Result<Value, String> {
+        let tx = self.one(str_arg(p, "bot")?).await?;
+        // Ticks slow down with the server: give it twice the time, plus a margin.
+        let timeout = Duration::from_millis(until.timeout.saturating_mul(100)) + QUERY_TIMEOUT * 2;
+        Self::ask_for(&tx, timeout, |o| Request::Wait(until, o)).await
+    }
+
+    /// Perception queries and direct actions.
+    async fn bot_method(&self, method: &str, p: &Value) -> Result<Value, String> {
+        if let Some(q) = Perception::parse(method, p)? {
+            let tx = self.one(str_arg(p, "bot")?).await?;
+            return Self::ask(&tx, |o| Request::Perceive(q, o)).await?;
+        }
+        if let Some(d) = Direct::parse(method, p)? {
+            let wait = p.get("wait").and_then(Value::as_bool).unwrap_or(true);
+            let tx = self.one(str_arg(p, "bot")?).await?;
+            return Self::ask_for(&tx, ACTION_TIMEOUT, |o| Request::Direct(d, wait, o)).await?;
+        }
+        Err(format!("unknown method {method}"))
     }
 }
 
@@ -391,10 +466,14 @@ impl Backend for Fleet {
             "stop" => self.stop(bot()?).await,
             "memory" => Ok(self.memory().await),
             "run_compare" => compare::run_call(self, &p).await,
+            "set_reflexes" => self.set_reflexes(&p).await,
+            "set_humanlike" => self.set_humanlike(&p).await,
+            "wait_ticks" => self.wait(&p, Until::parse_ticks(&p)?).await,
+            "wait_until" => self.wait(&p, Until::parse(&p)?).await,
             "subscribe" => Err(
                 "subscribe is a stream: use `soulbot ctl logs`, GET /events or the MCP tool".into(),
             ),
-            other => Err(format!("unknown method {other}")),
+            other => self.bot_method(other, &p).await,
         }
     }
 

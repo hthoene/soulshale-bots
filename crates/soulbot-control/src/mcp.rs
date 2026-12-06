@@ -59,7 +59,7 @@ fn initialize(params: &Value) -> Value {
         "protocolVersion": version,
         "capabilities": {"tools": {"listChanged": false}, "logging": {}},
         "serverInfo": {"name": "soulbot", "version": env!("CARGO_PKG_VERSION")},
-        "instructions": "Seeded Minecraft Java test bots. spawn_bot connects bots, set_goal gives them goals (see goals), status/inventory/where/read_chat observe them, send_chat/run_command talk, run_compare checks two servers against each other.",
+        "instructions": "Seeded Minecraft Java test bots. spawn_bot connects bots, set_goal gives them goals (see goals), status/inventory/where/nearby/block_at/scan/line_of_sight/read_chat observe them, direct actions (walk_to, move, attack, use_item, place_block, break_block, click_slot, craft, …) control them step by step, wait_ticks/wait_until synchronise scripts with their ticks, set_reflexes switches reflexes, send_chat/run_command talk, run_compare checks two servers against each other. For full control: goal idle and reflexes off.",
     })
 }
 
