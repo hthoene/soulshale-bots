@@ -89,6 +89,8 @@ pub struct World {
     /// Last block-changing sequence the server acknowledged.
     pub acked_sequence: i32,
     pub last_death_message: Option<String>,
+    /// The last sound heard: where and at which bot tick.
+    pub last_sound: Option<([f64; 3], u64)>,
     /// Players in the tab list: uuid → name.
     pub players: HashMap<u128, String>,
 }
@@ -120,6 +122,7 @@ impl World {
             tick: 0,
             acked_sequence: 0,
             last_death_message: None,
+            last_sound: None,
             players: HashMap::new(),
         }
     }
@@ -327,6 +330,7 @@ impl World {
                         velocity: [0.0; 3],
                         item: None,
                         pose: 0,
+                        health: None,
                         hurt_tick: 0,
                     },
                 );
@@ -355,19 +359,30 @@ impl World {
                     e.velocity = *velocity;
                 }
             }
-            Event::EntityItem { id, item } => {
+            Event::EntityData {
+                id,
+                item,
+                pose,
+                health,
+            } => {
+                if let Some(p) = pose
+                    && *id == self.player.entity_id
+                {
+                    self.player.pose = *p;
+                }
                 if let Some(e) = self.entities.get_mut(id) {
-                    e.item = Some(item.clone());
+                    if let Some(i) = item {
+                        e.item = Some(i.clone());
+                    }
+                    if let Some(p) = pose {
+                        e.pose = *p;
+                    }
+                    if health.is_some() && e.is_living() {
+                        e.health = *health;
+                    }
                 }
             }
-            Event::EntityPose { id, pose } => {
-                if *id == self.player.entity_id {
-                    self.player.pose = *pose;
-                }
-                if let Some(e) = self.entities.get_mut(id) {
-                    e.pose = *pose;
-                }
-            }
+            Event::Sound { pos } => self.last_sound = Some((*pos, self.tick)),
             Event::Damage { entity, .. } => {
                 if let Some(e) = self.entities.get_mut(entity) {
                     e.hurt_tick = self.tick;

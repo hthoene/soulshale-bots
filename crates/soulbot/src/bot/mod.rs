@@ -7,13 +7,20 @@
 //! the bot down with it, and decisions happen at the same tick numbers on every server.
 
 mod act;
+mod control;
+mod human;
+pub mod perceive;
 mod report;
+pub mod wait;
 
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+use soulbot_brain::direct::{Direct, EntityRef};
+use soulbot_brain::reflex::Switches;
 use soulbot_brain::{Brain, Ctx, GoalRegistry, GoalState, Output};
 use soulbot_data::GameData;
 use soulbot_net::{ConnectOptions, Connection, Event};
@@ -43,7 +50,10 @@ pub struct BotConfig {
     pub seed: u64,
     pub goal: Value,
     pub view_distance: i8,
-    pub reflexes: bool,
+    pub reflexes: Switches,
+    /// Smooth head turns, glances, arm swings, sprint-jumps, delayed chat (off for exact
+    /// comparisons).
+    pub humanlike: bool,
     pub record: Record,
     /// Stop after this many ticks (compare runs).
     pub max_ticks: Option<u64>,
@@ -106,7 +116,13 @@ pub enum Request {
     Command(String),
     Suggest(String, oneshot::Sender<Result<Value, String>>),
     LookAt([f64; 3]),
-    LookAtPlayer(String, oneshot::Sender<Result<String, String>>),
+    LookAtEntity(EntityRef, oneshot::Sender<Result<String, String>>),
+    /// A direct action; with `true` the answer comes when it ended.
+    Direct(Direct, bool, control::Reply),
+    Perceive(perceive::Perception, oneshot::Sender<Result<Value, String>>),
+    Wait(wait::Until, oneshot::Sender<Value>),
+    SetReflexes(Value, oneshot::Sender<Result<Value, String>>),
+    SetHumanlike(bool),
     Stop,
 }
 
@@ -150,6 +166,11 @@ struct Bot {
     loaded_sent: bool,
     sent: Sent,
     look_override: Option<(f32, f32)>,
+    /// The humanlike layer (none when off).
+    human: Option<Box<human::Human>>,
+    /// Answers of running and replaced direct actions, oldest first.
+    replies: VecDeque<Option<control::Reply>>,
+    waiters: Vec<wait::Waiter>,
     file: Option<Recorder<std::io::BufWriter<std::fs::File>>>,
     memory: Vec<TickRecord>,
     suggest: Option<(i32, oneshot::Sender<Result<Value, String>>)>,
@@ -228,13 +249,23 @@ fn answer_offline(req: Request, phase: &str) {
         Request::Query(_, tx) => {
             let _ = tx.send(json!({"phase": phase}));
         }
-        Request::SetGoal(_, tx) | Request::LookAtPlayer(_, tx) => {
+        Request::SetGoal(_, tx) | Request::LookAtEntity(_, tx) => {
             let _ = tx.send(Err(format!("bot is {phase}")));
         }
-        Request::Suggest(_, tx) => {
+        Request::Suggest(_, tx)
+        | Request::Direct(_, _, tx)
+        | Request::Perceive(_, tx)
+        | Request::SetReflexes(_, tx) => {
             let _ = tx.send(Err(format!("bot is {phase}")));
         }
-        Request::Chat(_) | Request::Command(_) | Request::LookAt(_) | Request::Stop => {}
+        Request::Wait(_, tx) => {
+            let _ = tx.send(json!({"ok": false, "reason": format!("bot is {phase}")}));
+        }
+        Request::Chat(_)
+        | Request::Command(_)
+        | Request::LookAt(_)
+        | Request::SetHumanlike(_)
+        | Request::Stop => {}
     }
 }
 
@@ -248,7 +279,9 @@ impl Bot {
     ) -> Result<Self, String> {
         let goal = shared.goals.create(&cfg.goal)?;
         let mut brain = Brain::new(goal);
-        brain.reflexes_enabled = cfg.reflexes;
+        brain.reflexes.switches = cfg.reflexes;
+        brain.humanlike = cfg.humanlike;
+        let human = cfg.humanlike.then(|| Box::new(human::Human::new(cfg.seed)));
         let file = match &cfg.record {
             Record::File(path) => Some(Recorder::new(std::io::BufWriter::new(
                 std::fs::File::create(path)
@@ -275,6 +308,9 @@ impl Bot {
             loaded_sent: false,
             sent: Sent::default(),
             look_override: None,
+            human,
+            replies: VecDeque::new(),
+            waiters: Vec::new(),
             file,
             memory: Vec::new(),
             suggest: None,
@@ -462,6 +498,9 @@ impl Bot {
             .queue_body(&out::accept_teleport(id, self.body.pos, rot).0)?;
         self.sent.pos = self.body.pos;
         self.sent.rot = rot;
+        if let Some(h) = self.human.as_mut() {
+            h.snap(rot);
+        }
         self.sent.on_ground = false;
         self.sent.since_pos = 0;
         self.sync_player();
@@ -586,17 +625,38 @@ impl Bot {
             };
             self.brain.tick(&mut ctx);
         }
-        if let Some(look) = self.look_override.take().or(out.look) {
+        let swing = match self.human.as_mut() {
+            Some(h) => h.shape(&mut out, &self.body, &self.world, self.tick),
+            None => false,
+        };
+        let look = self.look_override.take().or(out.look);
+        if let Some(look) = look {
             self.body.yaw = look.0;
             self.body.pitch = look.1;
         }
         for a in &out.actions {
             self.action(a)?;
         }
+        if swing {
+            self.conn.queue_body(&soulbot_net::out::punch().0)?;
+        }
         self.send_input(&out)?;
         if !self.world.player.dead {
             let data = Arc::clone(&self.shared.data);
             self.body.tick(&out.controls, &self.world, &data);
+        }
+        if let Some(h) = self.human.as_mut() {
+            // An item use carries the body's rotation; the head follows it at once.
+            if out
+                .actions
+                .iter()
+                .any(|a| matches!(a, soulbot_brain::Action::UseItem(_)))
+            {
+                h.snap([self.body.yaw, self.body.pitch]);
+            }
+            let c = &out.controls;
+            let moving = c.forward != 0.0 || c.strafe != 0.0;
+            h.rotation(look.is_some(), moving, &self.body, &self.world, self.tick);
         }
         self.send_position()?;
         self.conn
@@ -606,6 +666,8 @@ impl Bot {
             self.log("note", n.clone());
         }
         self.report_goal();
+        self.answer_direct();
+        self.check_waiters();
         self.record(&out);
         Ok(())
     }
@@ -709,18 +771,18 @@ impl Bot {
             Request::LookAt(target) => {
                 self.look_override = Some(soulbot_physics::look_angles(self.body.eye(), target));
             }
-            Request::LookAtPlayer(player, tx) => {
-                let r = match self.world.player_entity(&player) {
-                    Some(e) => {
-                        let target = [e.pos[0], e.pos[1] + 1.62, e.pos[2]];
-                        self.look_override =
-                            Some(soulbot_physics::look_angles(self.body.eye(), target));
-                        Ok(format!("looking at {player}"))
-                    }
-                    None => Err(format!("{player} is not in view")),
-                };
-                let _ = tx.send(r);
+            Request::LookAtEntity(r, tx) => {
+                let _ = tx.send(self.look_at_entity(&r));
             }
+            Request::Direct(d, wait, tx) => self.direct(d, wait, tx)?,
+            Request::Perceive(q, tx) => {
+                let _ = tx.send(self.perceive(&q));
+            }
+            Request::Wait(until, tx) => self.add_waiter(until, tx),
+            Request::SetReflexes(spec, tx) => {
+                let _ = tx.send(self.set_reflexes(&spec));
+            }
+            Request::SetHumanlike(on) => self.set_humanlike(on),
             Request::Stop => {}
         }
         Ok(())

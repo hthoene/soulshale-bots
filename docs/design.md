@@ -98,6 +98,24 @@ Before the goal, the brain checks reflexes in priority order: respawn, escape la
 air, avoid creepers, flee, fight, eat, sleep, torch, collect drops. A reflex pre-empts the
 running skill (which is cancelled and planned again later); one-off reflexes rest for a while
 after they ran.
+Each reflex has its own switch (a bit set in `reflex::Switches`); a reflex switched off while
+it runs stops at once, and with all switched off the check is skipped.
+
+### Direct actions
+
+The control API can order single steps (`brain::direct`): parsed from JSON into `Direct`,
+checked against the world when ordered, then run as a skill in place of the goal until they
+end (reflexes still first). One runs at a time; results come back in the order the actions
+started, which is how the bot matches them to the waiting calls. `wait_until` conditions are
+checked after every tick.
+
+### Humanlike
+
+A layer between the brain and the packets (`bot/human.rs`) changes how a bot looks to players:
+a separately shown head rotation that eases towards the brain's look, the walking direction or
+a glance target; swings while digging; jumps on straight sprints; sneaking when placing at an
+edge; delayed chat. Physics always uses the brain's yaw. The layer has its own seeded `Rng`,
+so turning it on or off does not change the brain's random choices; compare runs keep it off.
 
 ### Ticks and determinism
 

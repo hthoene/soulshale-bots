@@ -235,6 +235,11 @@ pub fn interact(entity: i32, hand: Hand, sneaking: bool) -> Body {
         .put(&sneaking)
 }
 
+/// `punch`: the arm swings (a swing at nothing; it resets the attack strength).
+pub fn punch() -> Body {
+    Body::new(id::PUNCH)
+}
+
 pub fn respawn() -> Body {
     Body::new(id::CLIENT_COMMAND).varint(0)
 }
