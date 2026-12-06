@@ -1,0 +1,17 @@
+[package]
+name = "soulbot-physics"
+description = "Player movement like the Vanilla client: collisions, walking, sprinting, jumping, swimming, climbing, falling."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+soulbot-data.workspace = true
+soulbot-world.workspace = true
+soulbot-net.workspace = true
+
+[lints]
+workspace = true
