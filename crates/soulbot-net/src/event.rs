@@ -8,8 +8,8 @@ use soulshale_protocol::item::ItemStack;
 use soulshale_protocol::packets::play::clientbound::{
     AddEntity, DisguisedChat, EntityPositionSync, Login, MoveEntityPos, MoveEntityPosRot,
     OpenScreen, PlayerChat, PlayerPosition, PositionPath, RemoveEntities, SetActionBarText,
-    SetEntityMotion, SetSubtitleText, SetTitleText, SpawnInfo, SystemChat, TeleportEntity,
-    VecDelta,
+    SetEntityMotion, SetEquipment, SetSubtitleText, SetTitleText, SpawnInfo, SystemChat,
+    TeleportEntity, VecDelta,
 };
 use soulshale_protocol::text::Component;
 use soulshale_protocol::{Decode, Result};
@@ -168,6 +168,11 @@ pub enum Event {
         mob_flags: Option<u8>,
         /// The int at index 16: `Creeper.DATA_SWELL_DIR` for creepers.
         int16: Option<i32>,
+    },
+    /// `set_equipment`: what an entity wears and holds (equipment slot ordinal, stack).
+    Equipment {
+        id: i32,
+        slots: Vec<(u8, ItemStack)>,
     },
     /// A sound at a position: its `minecraft:sound_event` id (`None`: sent inline by name).
     Sound {
@@ -387,6 +392,13 @@ fn entities(packet: i32, r: &mut Reader<'_>) -> Result<Option<Event>> {
         }
         id::SET_ENTITY_DATA => return entity_data(r),
         id::SOUND => sound(r)?,
+        id::SET_EQUIPMENT => {
+            let m = SetEquipment::decode(r)?;
+            Event::Equipment {
+                id: m.entity_id,
+                slots: m.slots,
+            }
+        }
         id::ENTITY_EVENT => Event::EntityEvent {
             id: r.i32()?,
             event: r.u8()?,

@@ -388,6 +388,7 @@ impl World {
                         health: None,
                         hurt_tick: 0,
                         using_item: false,
+                        hands: [None; 2],
                         using_since: 0,
                         aggressive: false,
                         swell: 0,
@@ -460,6 +461,16 @@ impl World {
                         && e.name() == "creeper"
                     {
                         e.swell = *v;
+                    }
+                }
+            }
+            Event::Equipment { id, slots } => {
+                if let Some(e) = self.entities.get_mut(id) {
+                    for (slot, stack) in slots {
+                        // Equipment slot ordinals: 0 main hand, 1 offhand.
+                        if let Some(h) = e.hands.get_mut(usize::from(*slot)) {
+                            *h = Some(stack.item);
+                        }
                     }
                 }
             }

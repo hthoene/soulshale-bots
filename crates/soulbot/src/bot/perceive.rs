@@ -183,6 +183,9 @@ impl Bot {
             // From the entity's synched data: the item in its hand is in use (eating,
             // drinking, a raised shield, a drawn bow).
             "using_item": e.using_item,
+            // What it holds, as the server sent it (null: not sent; "air": empty).
+            "main_hand": e.hands[0].map(item_name),
+            "offhand": e.hands[1].map(item_name),
         })
     }
 

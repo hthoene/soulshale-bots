@@ -28,6 +28,8 @@ pub struct Entity {
     pub aggressive: bool,
     /// A creeper's fuse: 1 swelling, -1 calming down.
     pub swell: i32,
+    /// The items in its main hand and offhand, once the server sent them (0: empty).
+    pub hands: [Option<u16>; 2],
 }
 
 impl Entity {
