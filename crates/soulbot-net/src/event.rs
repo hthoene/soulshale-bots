@@ -169,9 +169,10 @@ pub enum Event {
         /// The int at index 16: `Creeper.DATA_SWELL_DIR` for creepers.
         int16: Option<i32>,
     },
-    /// A sound at a position.
+    /// A sound at a position: its `minecraft:sound_event` id (`None`: sent inline by name).
     Sound {
         pos: [f64; 3],
+        sound: Option<u16>,
     },
     EntityEvent {
         id: i32,
@@ -677,6 +678,26 @@ fn entity_data(r: &mut Reader<'_>) -> Result<Option<Event>> {
             }
             7 => item = Some(ItemStack::decode_plain(r)?),
             20 => pose = Some(r.varint()?),
+            // String, component and optional component (a custom name), rotations, block
+            // position and optional block position: skipped, the values after them count.
+            4 => {
+                r.string(32767)?;
+            }
+            5 => {
+                soulshale_protocol::types::Nbt::decode_limited(r, 2_097_152)?;
+            }
+            6 => {
+                if r.u8()? != 0 {
+                    soulshale_protocol::types::Nbt::decode_limited(r, 2_097_152)?;
+                }
+            }
+            9 => r.skip(12)?,
+            10 => r.skip(8)?,
+            11 => {
+                if r.u8()? != 0 {
+                    r.skip(8)?;
+                }
+            }
             _ => break,
         }
     }
@@ -695,20 +716,24 @@ fn entity_data(r: &mut Reader<'_>) -> Result<Option<Event>> {
     }))
 }
 
-/// `sound`: only the position (`Holder<SoundEvent>` by id or inline, then the source).
+/// `sound`: the sound event (`Holder<SoundEvent>` by id + 1 or inline) and the position.
 fn sound(r: &mut Reader<'_>) -> Result<Event> {
-    if r.varint()? == 0 {
+    let holder = r.varint()?;
+    let sound = if holder == 0 {
         let _name = r.string(32767)?;
         if r.u8()? != 0 {
             r.skip(4)?;
         }
-    }
+        None
+    } else {
+        u16::try_from(holder - 1).ok()
+    };
     let _source = r.varint()?;
     let mut c = [0.0; 3];
     for v in &mut c {
         *v = f64::from(r.i32()?) / 8.0;
     }
-    Ok(Event::Sound { pos: c })
+    Ok(Event::Sound { pos: c, sound })
 }
 
 fn container_content(r: &mut Reader<'_>) -> Result<Event> {

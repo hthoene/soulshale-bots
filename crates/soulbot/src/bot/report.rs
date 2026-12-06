@@ -71,6 +71,7 @@ impl Bot {
             "entities": self.world.entities.len(),
             "bytes_in": self.conn.bytes_in,
             "bytes_out": self.conn.bytes_out,
+            "hits": self.hits.json(),
         })
     }
 

@@ -180,6 +180,9 @@ impl Bot {
             "health": e.health,
             "hostile": e.is_hostile(),
             "item": item,
+            // From the entity's synched data: the item in its hand is in use (eating,
+            // drinking, a raised shield, a drawn bow).
+            "using_item": e.using_item,
         })
     }
 

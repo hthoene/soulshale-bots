@@ -364,10 +364,7 @@ fn aggressive(e: &Entity) -> bool {
 }
 
 fn has_food(ctx: &Ctx<'_>) -> bool {
-    ctx.world
-        .inventory
-        .find(|i| crate::util::safe_food_value(i) > 0)
-        .is_some()
+    crate::util::food_to_eat(ctx.world).is_some()
 }
 
 fn bed_nearby(ctx: &Ctx<'_>) -> bool {
@@ -419,11 +416,17 @@ fn drops_nearby(ctx: &Ctx<'_>) -> bool {
         .player
         .tossed_at
         .is_some_and(|t| ctx.tick < t + 400);
+    let free = ctx.world.inventory.free_slots() > 0;
     !tossed
-        && ctx.world.inventory.free_slots() > 0
         && !ctx
             .world
-            .nearby_entities(4.0, |e| e.name() == "item")
+            .nearby_entities(4.0, |e| {
+                e.name() == "item"
+                    && match e.item.as_ref() {
+                        Some(stack) => crate::skills::worth_collecting(ctx, stack),
+                        None => free,
+                    }
+            })
             .is_empty()
 }
 

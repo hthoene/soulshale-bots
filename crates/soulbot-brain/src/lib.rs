@@ -21,6 +21,7 @@ pub mod planner;
 pub mod reflex;
 pub mod skills;
 pub mod util;
+pub mod value;
 
 use std::fmt::Debug;
 

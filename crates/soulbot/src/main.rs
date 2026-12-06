@@ -169,6 +169,9 @@ enum Cmd {
         /// Ticks a fight may take.
         #[arg(long, default_value_t = 1200)]
         timeout: u64,
+        /// Keep each fight's per-tick record in this directory.
+        #[arg(long)]
+        record: Option<PathBuf>,
     },
     /// List the goal types.
     Goals,
@@ -329,8 +332,12 @@ async fn run(cmd: Cmd) -> Result<(), String> {
             runs,
             seed,
             timeout,
+            record,
         } => {
             let fleet = fleet(&server)?;
+            if let Some(dir) = &record {
+                std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+            }
             let spec = soulbot::arena::ArenaSpec {
                 name,
                 gear,
@@ -338,6 +345,7 @@ async fn run(cmd: Cmd) -> Result<(), String> {
                 runs,
                 seed,
                 timeout,
+                record,
             };
             let result = soulbot::arena::run(&fleet, &spec).await?;
             println!("{result}");

@@ -231,7 +231,14 @@ pub struct CollectDrops {
     walk: Option<(i32, GoTo)>,
     /// Items no path leads to.
     unreachable: Vec<i32>,
+    /// Throwing junk away for an item worth more.
+    room: Option<super::MakeRoom>,
 }
+
+/// Ticks the bot leaves items alone it threw away (or gave away) itself.
+pub const TOSSED_TICKS: u64 = 6000;
+/// How close the bot gets to a wanted item before it makes room for it.
+const ROOM_DISTANCE: f64 = 3.0;
 
 impl CollectDrops {
     pub fn near(around: BlockPos, radius: f64, limit: u32) -> Self {
@@ -242,6 +249,7 @@ impl CollectDrops {
             ticks: 0,
             walk: None,
             unreachable: Vec::new(),
+            room: None,
         }
     }
 
@@ -253,8 +261,21 @@ impl CollectDrops {
             ticks: 0,
             walk: None,
             unreachable: Vec::new(),
+            room: None,
         }
     }
+}
+
+/// Whether the item is worth collecting: not thrown away by the bot lately, and it fits or
+/// is worth more than the cheapest junk.
+pub fn worth(ctx: &Ctx<'_>, stack: &soulbot_net::ItemStack) -> bool {
+    let tossed = ctx
+        .world
+        .player
+        .tossed
+        .iter()
+        .any(|&(i, t)| i == stack.item && ctx.tick < t + TOSSED_TICKS);
+    !tossed && crate::value::worth_picking_up(ctx.data, ctx.world, ctx.keep, stack)
 }
 
 impl Skill for CollectDrops {
@@ -269,12 +290,32 @@ impl Skill for CollectDrops {
         }
         let center = self.around.map_or(ctx.body.pos, util::center);
         let r = self.radius;
-        if ctx.world.inventory.free_slots() == 0 {
-            return Status::Done;
+        if let Some(room) = self.room.as_mut() {
+            match room.tick(ctx) {
+                Status::Running => return Status::Running,
+                Status::Done => self.room = None,
+                Status::Failed(e) => {
+                    ctx.out.note(format!("cannot make room: {e}"));
+                    return Status::Done;
+                }
+            }
         }
-        // Keep walking to the chosen item while it exists.
+        // Keep walking to the chosen item while it exists (and is still worth it).
         if let Some((id, w)) = self.walk.as_mut() {
-            if ctx.world.entities.contains_key(id) {
+            let wanted = ctx.world.entities.get(id).map(|e| match e.item.as_ref() {
+                Some(stack) => (worth(ctx, stack), crate::value::fits(ctx.world, stack)),
+                None => (ctx.world.inventory.free_slots() > 0, true),
+            });
+            if let Some((true, fits)) = wanted {
+                let near = ctx
+                    .world
+                    .entities
+                    .get(id)
+                    .is_some_and(|e| e.dist_sq(ctx.body.pos) < ROOM_DISTANCE * ROOM_DISTANCE);
+                if !fits && near {
+                    self.room = Some(super::MakeRoom::default());
+                    return Status::Running;
+                }
                 match w.tick(ctx) {
                     Status::Running => return Status::Running,
                     Status::Failed(e) => {
@@ -286,6 +327,7 @@ impl Skill for CollectDrops {
             }
             self.walk = None;
         }
+        let free = ctx.world.inventory.free_slots() > 0;
         let mut items: Vec<_> = ctx
             .world
             .entities
@@ -293,6 +335,11 @@ impl Skill for CollectDrops {
             .filter(|e| e.item.is_some() || e.name() == "item")
             .filter(|e| !self.unreachable.contains(&e.id))
             .filter(|e| e.dist_sq(center) <= r * r)
+            .filter(|e| match e.item.as_ref() {
+                Some(stack) => worth(ctx, stack),
+                // Not known yet what it is: only with room for it.
+                None => free,
+            })
             .collect();
         items.sort_by(|a, b| {
             a.dist_sq(ctx.body.pos)

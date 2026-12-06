@@ -22,8 +22,23 @@ impl Bot {
     }
 
     pub(super) fn action(&mut self, a: &Action) -> Result<(), String> {
-        if matches!(a, Action::DropOne | Action::DropStack) {
-            self.world.player.tossed_at = Some(self.tick);
+        let tossed = match a {
+            Action::DropOne | Action::DropStack => Some(self.world.inventory.main_hand().item),
+            Action::Click {
+                slot,
+                mode: out::ClickMode::Throw,
+                ..
+            } if self.world.menu.is_none() => usize::try_from(*slot)
+                .ok()
+                .map(|s| self.world.inventory.get(s).item),
+            _ => None,
+        };
+        if let Some(item) = tossed {
+            let p = &mut self.world.player;
+            p.tossed_at = Some(self.tick);
+            p.tossed
+                .retain(|&(i, t)| i != item && self.tick < t + soulbot_brain::skills::TOSSED_TICKS);
+            p.tossed.push((item, self.tick));
         }
         let body = match a {
             Action::Dig { action, pos, face } => {
@@ -66,6 +81,8 @@ impl Bot {
                 out::container_close(id)
             }
             Action::Attack(e) => {
+                let hand = self.world.inventory.main_hand().item;
+                self.hits.attack(self.tick, &self.body, hand);
                 if self.body.sprinting {
                     // A sprint hit knocks back and ends the sprint (`Player.attack`); the
                     // sprint key starts it again without a new packet, as in Vanilla.

@@ -540,7 +540,7 @@ pub struct ChestTransfer {
 }
 
 impl ChestTransfer {
-    /// `item: None` deposits everything that is not a tool, weapon, food or armor.
+    /// `item: None` deposits everything the bot does not protect ([`crate::value::protected`]).
     pub fn deposit(pos: BlockPos, item: Option<u16>) -> Self {
         Self {
             opener: Opener::new(pos, &["generic_9x3", "generic_9x6", "shulker_box"]),
@@ -586,11 +586,12 @@ impl Skill for ChestTransfer {
         if !self.clicker.ready(&view) {
             return Status::Running;
         }
+        let (data, keep) = (ctx.data, ctx.keep);
         let wanted = |s: &ItemStack| {
             !s.is_empty()
                 && match self.item {
                     Some(i) => s.item == i,
-                    None => !util::is_valuable(s),
+                    None => !crate::value::protected(data, keep, s.item),
                 }
         };
         let slots: Vec<usize> = if self.deposit {

@@ -65,6 +65,40 @@ pub struct Player {
     pub attacker: Option<(i32, u64)>,
     /// The tick the bot last threw items away (it does not pick them up again at once).
     pub tossed_at: Option<u64>,
+    /// Items the bot threw away and when (it does not collect them again for a while).
+    pub tossed: Vec<(u16, u64)>,
+}
+
+/// How the server judged a player's hit, from the sound `Player.attack` plays where the
+/// attacker stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AttackSound {
+    Crit,
+    Strong,
+    Weak,
+    Sweep,
+    Knockback,
+    NoDamage,
+}
+
+impl AttackSound {
+    const NAMES: [(&'static str, Self); 6] = [
+        ("minecraft:entity.player.attack.crit", Self::Crit),
+        ("minecraft:entity.player.attack.strong", Self::Strong),
+        ("minecraft:entity.player.attack.weak", Self::Weak),
+        ("minecraft:entity.player.attack.sweep", Self::Sweep),
+        ("minecraft:entity.player.attack.knockback", Self::Knockback),
+        ("minecraft:entity.player.attack.nodamage", Self::NoDamage),
+    ];
+
+    /// The attack sound with this `minecraft:sound_event` id.
+    pub fn of(id: u16) -> Option<Self> {
+        let name = soulbot_data::tables::registry::SOUND_EVENT.name(id)?;
+        Self::NAMES
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, k)| *k)
+    }
 }
 
 /// Everything a bot knows.
@@ -95,6 +129,8 @@ pub struct World {
     pub last_death_message: Option<String>,
     /// The last sound heard: where and at which bot tick.
     pub last_sound: Option<([f64; 3], u64)>,
+    /// Attack sounds heard since the runtime last took them: bot tick, position, kind.
+    pub attack_sounds: Vec<(u64, [f64; 3], AttackSound)>,
     /// Players in the tab list: uuid → name.
     pub players: HashMap<u128, String>,
     /// Where the locator bar shows players: uuid → locator.
@@ -129,6 +165,7 @@ impl World {
             acked_sequence: 0,
             last_death_message: None,
             last_sound: None,
+            attack_sounds: Vec::new(),
             players: HashMap::new(),
             waypoints: HashMap::new(),
         }
@@ -426,7 +463,14 @@ impl World {
                     }
                 }
             }
-            Event::Sound { pos } => self.last_sound = Some((*pos, self.tick)),
+            Event::Sound { pos, sound } => {
+                self.last_sound = Some((*pos, self.tick));
+                if let Some(kind) = sound.and_then(AttackSound::of)
+                    && self.attack_sounds.len() < 256
+                {
+                    self.attack_sounds.push((self.tick, *pos, kind));
+                }
+            }
             Event::Damage {
                 entity,
                 source_cause,
