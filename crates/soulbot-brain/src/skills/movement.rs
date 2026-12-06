@@ -231,10 +231,10 @@ impl GoTo {
             step.kind,
             MoveKind::Ascend | MoveKind::ClimbUp | MoveKind::SwimUp | MoveKind::Pillar
         );
-        if up
-            || (b.horizontal_collision && b.on_ground)
-            || (b.in_water && !matches!(step.kind, MoveKind::SwimDown))
-        {
+        // In water, jump keeps the swimmer up; a step to a lower block (swimming down, a
+        // deeper neighbour) needs it released, else the bot bobs at the surface.
+        let lower = step.to.y < util::feet_block(ctx).y;
+        if up || (b.horizontal_collision && b.on_ground) || (b.in_water && !lower) {
             ctx.out.controls.jump = true;
         }
         if matches!(step.kind, MoveKind::ClimbDown) {
