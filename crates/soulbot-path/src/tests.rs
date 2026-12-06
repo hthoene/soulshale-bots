@@ -258,3 +258,33 @@ fn a_bank_too_high_is_never_jumped_out_of() {
     assert!(p.steps.iter().all(|s| s.place.is_none()));
     exits_are_possible(&w, start, &p);
 }
+
+#[test]
+fn reach_ends_where_the_block_is_in_view() {
+    let data = GameData::load().unwrap();
+    let mut w = world();
+    let target = BlockPos::new(4, 0, 0);
+    w.blocks.insert(target, state("iron_ore"));
+    // A wall right in front of it: from the near side it is in reach but hidden.
+    for y in 0..3 {
+        w.blocks.insert(BlockPos::new(3, y, 0), state("stone"));
+    }
+    let goal = Goal::Reach(target, 4.0);
+    assert!(!goal.reached(&w, BlockPos::new(1, 0, 0)));
+    let p = find_path(
+        &w,
+        &data,
+        BlockPos::new(0, 0, 0),
+        &goal,
+        &Options::default(),
+    );
+    assert!(p.complete);
+    let end = p.steps.last().unwrap().to;
+    let eye = [
+        f64::from(end.x) + 0.5,
+        f64::from(end.y) + 1.62,
+        f64::from(end.z) + 0.5,
+    ];
+    let reach = soulbot_world::sight::BLOCK_REACH;
+    assert!(soulbot_world::sight::aim_block(&w, eye, target, None, reach).is_some());
+}

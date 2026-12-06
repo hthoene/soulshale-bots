@@ -17,7 +17,12 @@ struct Approach {
     entity: i32,
     walk: Option<GoTo>,
     replan_at: u64,
+    /// Ticks the entity was close but hidden behind blocks.
+    hidden: u32,
 }
+
+/// Ticks [`Approach`] tries to get a view of a close entity hidden behind blocks.
+const HIDDEN_LIMIT: u32 = 100;
 
 impl Approach {
     fn new(entity: i32) -> Self {
@@ -25,21 +30,31 @@ impl Approach {
             entity,
             walk: None,
             replan_at: 0,
+            hidden: 0,
         }
     }
 
-    /// Done when the entity is within 2.5 blocks.
+    /// Done when the entity is within 2.5 blocks and no block hides it from the eyes (it
+    /// looks at it then, for the click).
     fn tick(&mut self, ctx: &mut Ctx<'_>) -> Status {
         let Some(e) = ctx.world.entities.get(&self.entity) else {
             return Status::Failed("entity gone".to_owned());
         };
         if e.dist_sq(ctx.body.pos) <= 2.5 * 2.5 {
-            ctx.out.look_at(ctx.body, e.center());
-            return Status::Done;
+            if let Some(aim) = util::entity_aim(ctx, e) {
+                ctx.out.look_at(ctx.body, aim);
+                return Status::Done;
+            }
+            self.hidden += 1;
+            if self.hidden > HIDDEN_LIMIT {
+                return Status::Failed(format!("{} is behind blocks", e.name()));
+            }
         }
         let pos = BlockPos::containing(e.pos[0], e.pos[1] + 0.1, e.pos[2]);
         if self.walk.is_none() || ctx.tick >= self.replan_at {
-            self.walk = Some(GoTo::new(PathGoal::Near(pos, 2.0), "entity").walk_only());
+            // Hidden behind blocks: closer, where it can be seen.
+            let near = if self.hidden > 0 { 1.0 } else { 2.0 };
+            self.walk = Some(GoTo::new(PathGoal::Near(pos, near), "entity").walk_only());
             self.replan_at = ctx.tick + 20;
         }
         if let Some(w) = self.walk.as_mut()
@@ -446,21 +461,20 @@ impl Skill for Enchant {
             .as_ref()
             .filter(|m| m.kind.ends_with("enchantment"));
         let Some(menu) = menu else {
-            if !util::in_reach(ctx.body.eye(), table, 4.0) {
+            let hit = util::block_aim(ctx, table);
+            let Some(hit) = hit.filter(|_| util::in_reach(ctx.body.eye(), table, 4.0)) else {
                 let w = self
                     .walk
                     .get_or_insert_with(|| GoTo::new(PathGoal::Reach(table, 3.5), "table"));
                 return match w.tick(ctx) {
                     Status::Failed(e) => Status::Failed(e),
+                    Status::Done if hit.is_none() => {
+                        Status::Failed(format!("{table} is not in view"))
+                    }
                     _ => Status::Running,
                 };
-            }
-            ctx.out.act(Action::UseOn {
-                hand: Hand::Main,
-                pos: table,
-                face: soulbot_net::Face::Up,
-                cursor: [0.5, 1.0, 0.5],
-            });
+            };
+            util::click_on(ctx, &hit, Hand::Main);
             self.wait = 10;
             return Status::Running;
         };

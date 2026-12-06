@@ -1,9 +1,10 @@
 //! Helpers shared by skills: item selection, tools, faces, scaffold blocks, food, weapons.
 
 use soulbot_data::{BlockState, GameData};
-use soulbot_net::out::ClickMode;
+use soulbot_net::out::{ClickMode, Hand};
 use soulbot_net::{BlockPos, Face};
 use soulbot_path::Options;
+use soulbot_world::sight::{self, Hit};
 use soulbot_world::{World, slot};
 
 use crate::{Action, Ctx};
@@ -337,23 +338,52 @@ pub fn face_between(from: BlockPos, to: BlockPos) -> Option<Face> {
 
 /// A neighbour of `pos` that can hold a placed block, and the face to click.
 pub fn support_for(world: &World, pos: BlockPos) -> Option<(BlockPos, Face)> {
-    use soulbot_world::BlockView;
-    // Below first (the common case), then the sides, then above.
-    [
-        Face::Down,
-        Face::North,
-        Face::South,
-        Face::West,
-        Face::East,
-        Face::Up,
-    ]
-    .into_iter()
-    .find_map(|f| {
-        let (x, y, z) = f.normal();
-        let n = pos.offset(x, y, z);
-        let s = world.state(n)?;
-        (!s.collision_shape().is_empty() && s.fluid_state().is_empty()).then_some((n, f.opposite()))
-    })
+    sight::supports(world, pos).next()
+}
+
+/// The face to click to place a block at `pos`: a face of a neighbour that holds it and
+/// that the view ray hits first (a client cannot place against a face it does not see).
+pub fn place_aim(ctx: &Ctx<'_>, pos: BlockPos) -> Option<Hit> {
+    sight::aim_place(ctx.world, ctx.body.eye(), pos, sight::BLOCK_REACH)
+}
+
+/// The visible point of the block at `pos` to look at for a click on it.
+pub fn block_aim(ctx: &Ctx<'_>, pos: BlockPos) -> Option<Hit> {
+    sight::aim_block(ctx.world, ctx.body.eye(), pos, None, sight::BLOCK_REACH)
+}
+
+/// Looks at the hit and right-clicks it there, with its real face and cursor position.
+pub fn click_on(ctx: &mut Ctx<'_>, hit: &Hit, hand: Hand) {
+    ctx.out.look_at(ctx.body, hit.point);
+    ctx.out.act(Action::UseOn {
+        hand,
+        pos: hit.pos,
+        face: hit.face,
+        cursor: hit.cursor(),
+    });
+}
+
+/// Right-clicks the block at `pos` (opens, uses it) where the view ray hits it first.
+pub fn use_block(ctx: &mut Ctx<'_>, pos: BlockPos, hand: Hand) -> Result<(), String> {
+    let hit = block_aim(ctx, pos).ok_or_else(|| format!("{pos} is not in view"))?;
+    click_on(ctx, &hit, hand);
+    Ok(())
+}
+
+/// The point of an entity to look at for a hit or a click: one the view ray reaches within
+/// the entity interaction range before any block (blocks hide entities from the pick).
+pub fn entity_aim(ctx: &Ctx<'_>, e: &soulbot_world::Entity) -> Option<[f64; 3]> {
+    let (min, max) = entity_box(e);
+    sight::aim_box(ctx.world, ctx.body.eye(), min, max, sight::ENTITY_REACH)
+}
+
+/// The bounding box of an entity.
+pub fn entity_box(e: &soulbot_world::Entity) -> ([f64; 3], [f64; 3]) {
+    let hw = e.width() / 2.0;
+    (
+        [e.pos[0] - hw, e.pos[1], e.pos[2] - hw],
+        [e.pos[0] + hw, e.pos[1] + e.height(), e.pos[2] + hw],
+    )
 }
 
 /// The feet block. Bobbing at the surface, the feet are briefly above the water: the

@@ -7,7 +7,7 @@ use soulbot_world::BlockView;
 
 use super::movement::GoTo;
 use crate::util::{self, Held};
-use crate::{Action, Ctx, Skill, Status};
+use crate::{Ctx, Skill, Status};
 
 /// Places a block of `item` at `pos` (walks into reach first).
 #[derive(Debug)]
@@ -57,12 +57,18 @@ impl Skill for Place {
             self.wait -= 1;
             return Status::Running;
         }
-        if !util::in_reach(ctx.body.eye(), self.pos, 4.0) {
+        if !util::in_reach(ctx.body.eye(), self.pos, 4.0)
+            || util::place_aim(ctx, self.pos).is_none()
+        {
             let w = self.walk.get_or_insert_with(|| {
                 GoTo::new(PathGoal::Reach(self.pos, 3.5), self.pos.to_string())
             });
             return match w.tick(ctx) {
                 Status::Failed(e) => Status::Failed(e),
+                // Arrived, and still nothing to place against in view from here.
+                Status::Done if util::place_aim(ctx, self.pos).is_none() => {
+                    Status::Failed(format!("no face to place {} against is in view", self.pos))
+                }
                 _ => Status::Running,
             };
         }
@@ -79,10 +85,13 @@ impl Skill for Place {
                 return Status::Failed(format!("no {}", soulbot_data::item_name(item)));
             }
         }
-        let Some((support, face)) = util::support_for(ctx.world, self.pos) else {
+        if util::support_for(ctx.world, self.pos).is_none() {
             return Status::Failed(format!("nothing to place {} against", self.pos));
+        }
+        let Some(hit) = util::place_aim(ctx, self.pos) else {
+            return Status::Failed(format!("no face to place {} against is in view", self.pos));
         };
-        ctx.out.look_at(ctx.body, util::face_center(support, face));
+        ctx.out.look_at(ctx.body, hit.point);
         if !util::aim_first(ctx, util::AIM_DEGREES, &mut self.aim_wait) {
             return Status::Running;
         }
@@ -90,12 +99,7 @@ impl Skill for Place {
         if self.tries > 5 {
             return Status::Failed("placing did not work".to_owned());
         }
-        ctx.out.act(Action::UseOn {
-            hand: Hand::Main,
-            pos: support,
-            face,
-            cursor: [0.5, 0.5, 0.5],
-        });
+        util::click_on(ctx, &hit, Hand::Main);
         self.wait = 6;
         Status::Running
     }
@@ -145,13 +149,14 @@ impl PlaceNearby {
                         .state(p.down())
                         .is_some_and(soulbot_path::standable);
                     if free && floor {
-                        spots.push(p);
+                        // Spots placed against a face in view first: no walking around.
+                        spots.push((util::place_aim(ctx, p).is_none(), p));
                     }
                 }
             }
         }
-        spots.sort_by_key(|p| (p.dist_sq(feet), p.x, p.y, p.z));
-        spots.into_iter().next()
+        spots.sort_by_key(|&(hidden, p)| (hidden, p.dist_sq(feet), p.x, p.y, p.z));
+        spots.into_iter().next().map(|(_, p)| p)
     }
 }
 

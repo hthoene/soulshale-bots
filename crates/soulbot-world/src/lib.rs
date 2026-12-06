@@ -9,6 +9,7 @@ mod chunk;
 pub mod durability;
 mod entity;
 mod inventory;
+pub mod sight;
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;

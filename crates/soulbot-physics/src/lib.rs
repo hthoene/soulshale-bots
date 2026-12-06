@@ -55,6 +55,8 @@ pub struct Body {
     pub in_water: bool,
     pub in_lava: bool,
     pub eyes_in_water: bool,
+    /// The sneak key is held: on the ground the body stops at edges instead of falling.
+    pub sneaking: bool,
 }
 
 /// Facts of one tick for the caller.
@@ -94,6 +96,7 @@ impl Body {
     /// One client tick. Returns facts the caller may need (fall damage).
     pub fn tick(&mut self, c: &Controls, world: &impl BlockView, data: &GameData) -> Moved {
         self.jump_delay = self.jump_delay.saturating_sub(1);
+        self.sneaking = c.sneak;
         // Tiny velocities are cut, players by horizontal length.
         let v = &mut self.velocity;
         if v[0] * v[0] + v[2] * v[2] < 9.0e-6 {
@@ -286,7 +289,7 @@ impl Body {
 
     /// `Entity.move` for `MoverType.SELF`: collide, move, update collision flags and velocity.
     fn do_move_plain(&mut self, world: &impl BlockView) {
-        let want = self.velocity;
+        let want = self.back_off_from_edge(world, self.velocity);
         let got = collide(world, &self.aabb(), want, self.on_ground, STEP_HEIGHT);
         self.pos = [
             self.pos[0] + got[0],
@@ -310,6 +313,52 @@ impl Body {
         if y_hit {
             self.velocity[1] = 0.0;
         }
+    }
+
+    /// `Player.maybeBackOffFromEdge`: a sneaking player on the ground does not move off an
+    /// edge where it would fall farther than a step; the movement shrinks in 0.05 steps.
+    fn back_off_from_edge(&self, world: &impl BlockView, d: [f64; 3]) -> [f64; 3] {
+        let step = STEP_HEIGHT;
+        let can_fall = |dx: f64, dz: f64, h: f64| {
+            let bb = self.aabb();
+            let area = Aabb {
+                min: [
+                    bb.min[0] + 1.0e-7 + dx,
+                    bb.min[1] - h - 1.0e-7,
+                    bb.min[2] + 1.0e-7 + dz,
+                ],
+                max: [bb.max[0] - 1.0e-7 + dx, bb.min[1], bb.max[2] - 1.0e-7 + dz],
+            };
+            !block_boxes(world, &area)
+                .iter()
+                .any(|b| b.intersects(&area))
+        };
+        let above_ground = self.on_ground
+            || (self.fall_distance < step && !can_fall(0.0, 0.0, step - self.fall_distance));
+        if !self.sneaking || d[1] > 0.0 || !above_ground {
+            return d;
+        }
+        let (mut x, mut z) = (d[0], d[2]);
+        let (sx, sz) = (0.05f64.copysign(x), 0.05f64.copysign(z));
+        while x != 0.0 && can_fall(x, 0.0, step) {
+            if x.abs() <= 0.05 {
+                x = 0.0;
+                break;
+            }
+            x -= sx;
+        }
+        while z != 0.0 && can_fall(0.0, z, step) {
+            if z.abs() <= 0.05 {
+                z = 0.0;
+                break;
+            }
+            z -= sz;
+        }
+        while x != 0.0 && z != 0.0 && can_fall(x, z, step) {
+            x = if x.abs() <= 0.05 { 0.0 } else { x - sx };
+            z = if z.abs() <= 0.05 { 0.0 } else { z - sz };
+        }
+        [x, d[1], z]
     }
 
     fn update_fluids(&mut self, world: &impl BlockView) {

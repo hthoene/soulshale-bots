@@ -2,13 +2,12 @@
 //! fleeing.
 
 use soulbot_net::BlockPos;
-use soulbot_net::out::DigAction;
 use soulbot_path::{Goal as PathGoal, MoveKind, Path, Step, find_path, passable};
 use soulbot_world::BlockView;
 
 use super::dig::Digger;
 use crate::util::{self, Held};
-use crate::{Action, Ctx, Skill, Status};
+use crate::{Ctx, Skill, Status};
 
 /// Ticks without getting closer to the next step before the path is planned again, around
 /// that step.
@@ -195,19 +194,25 @@ impl GoTo {
                 return false;
             }
         }
-        let Some((support, face)) = util::support_for(ctx.world, target) else {
+        if util::support_for(ctx.world, target).is_none() {
             self.path = None;
             return false;
-        };
-        ctx.out.look_at(ctx.body, util::face_center(support, face));
+        }
         // Sneaking keeps the bot on the edge of a bridge; in water it would sink.
-        ctx.out.controls.sneak = step.kind != MoveKind::Pillar && !ctx.body.in_water;
-        ctx.out.act(Action::UseOn {
-            hand: soulbot_net::out::Hand::Main,
-            pos: support,
-            face,
-            cursor: [0.5, 0.5, 0.5],
-        });
+        let sneak = step.kind != MoveKind::Pillar && !ctx.body.in_water;
+        let Some(hit) = util::place_aim(ctx, target) else {
+            // The face to place against is not in view yet (the side of the own floor seen
+            // from the middle of the block): sneak to the edge until it is, as players do.
+            // A pillar waits for the jump to lift the eyes above it.
+            if step.kind != MoveKind::Pillar {
+                self.walk(ctx, step, 0);
+                ctx.out.controls.sneak = sneak;
+                ctx.out.controls.sprint = false;
+            }
+            return false;
+        };
+        ctx.out.controls.sneak = sneak;
+        util::click_on(ctx, &hit, soulbot_net::out::Hand::Main);
         self.place_wait = 4;
         false
     }
@@ -255,7 +260,7 @@ impl Skill for GoTo {
 
     fn tick(&mut self, ctx: &mut Ctx<'_>) -> Status {
         let feet = util::feet_block(ctx);
-        if self.goal.reached(feet) && (ctx.body.on_ground || ctx.body.in_water) {
+        if self.goal.reached(ctx.world, feet) && (ctx.body.on_ground || ctx.body.in_water) {
             return Status::Done;
         }
         if let Some(d) = self.digger.as_mut() {
@@ -368,14 +373,8 @@ impl Skill for GoTo {
     }
 
     fn cancel(&mut self, ctx: &mut Ctx<'_>) {
-        if let Some(d) = self.digger.take()
-            && d.started()
-        {
-            ctx.out.act(Action::Dig {
-                action: DigAction::Abort,
-                pos: d.pos(),
-                face: soulbot_net::Face::Up,
-            });
+        if let Some(d) = self.digger.take() {
+            d.abort(ctx);
         }
     }
 }
