@@ -226,6 +226,10 @@ impl Skill for Farm {
         self.step = Some(Box::new(MineBlock::new(pos)));
         Status::Running
     }
+
+    fn busy(&self) -> bool {
+        self.step.as_ref().is_some_and(|s| s.busy())
+    }
 }
 
 /// Feeds two animals of a kind so they breed.

@@ -163,6 +163,10 @@ impl Skill for Dig {
         self.digger.tick(ctx)
     }
 
+    fn busy(&self) -> bool {
+        self.digger.started()
+    }
+
     fn cancel(&mut self, ctx: &mut Ctx<'_>) {
         if self.digger.started() {
             ctx.out.act(Action::Dig {
@@ -231,6 +235,15 @@ impl Skill for MineBlock {
                 other => other,
             },
             MinePhase::Collect(c) => c.tick(ctx),
+        }
+    }
+
+    /// Digging, and collecting what it dropped right after.
+    fn busy(&self) -> bool {
+        match &self.phase {
+            MinePhase::Walk(w) => w.busy(),
+            MinePhase::Dig(d) => d.started(),
+            MinePhase::Collect(_) => true,
         }
     }
 

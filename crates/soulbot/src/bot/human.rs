@@ -29,14 +29,15 @@ const SLACK_HOLD: f32 = 2.0;
 const SLACK_WALK: f32 = 4.0;
 /// Smaller differences are closed at once.
 const NUDGE: f32 = 2.0;
-/// Ticks after the brain's last aim before the head may wander.
-const LOOK_HOLD: u64 = 20;
+/// Ticks after the brain's last aim before the head may wander; short steps between two
+/// pieces of work (a step to the drops, to the next log) keep the head where it was.
+const LOOK_HOLD: u64 = 40;
 /// Ticks between arm swings while digging (the Vanilla client swings every tick).
 const SWING_EVERY: u64 = 1;
 /// Chance per walking tick to glance aside, and the largest angle of such a glance (keeps
-/// the forward key, so sprinting goes on).
-const SIDE_GLANCE: f64 = 1.0 / 150.0;
-const SIDE_MAX: f64 = 50.0;
+/// the forward key, so sprinting goes on). Subtle on purpose: a bot, not a player.
+const SIDE_GLANCE: f64 = 1.0 / 400.0;
+const SIDE_MAX: f64 = 30.0;
 
 /// What the head follows this tick.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -210,6 +211,10 @@ impl Human {
         let (target, quick, slack) = match look {
             Look::Aim => (body_rot, true, SLACK_AIM),
             // Quick: players walk where they look, so the head keeps up with the way.
+            Look::Steer | Look::Free if moving && tick < self.last_look + LOOK_HOLD => {
+                self.glance = None;
+                ([body.yaw, cur[1]], true, SLACK_WALK)
+            }
             Look::Steer => {
                 self.glance = None;
                 (self.walk_target(body, tick), true, SLACK_WALK)
@@ -279,28 +284,28 @@ impl Human {
     /// down, sometimes at the ground ahead), now and then a short glance aside.
     fn walk_target(&mut self, body: &Body, tick: u64) -> [f32; 2] {
         if tick >= self.walk_until {
-            // Players' pitch while walking: 10th percentile 0°, median 6°, 90th 32°.
+            // Mostly a little down, like players (median 6°), without their wide spread.
             let r = self.rng.range_f64(0.0, 1.0);
             let p = if r < 0.1 {
-                self.rng.range_f64(-10.0, 0.0)
-            } else if r < 0.75 {
-                self.rng.range_f64(0.0, 12.0)
+                self.rng.range_f64(-5.0, 0.0)
+            } else if r < 0.85 {
+                self.rng.range_f64(0.0, 10.0)
             } else {
-                self.rng.range_f64(12.0, 45.0)
+                self.rng.range_f64(10.0, 25.0)
             };
-            #[allow(clippy::cast_possible_truncation, reason = "degrees within ±45")]
+            #[allow(clippy::cast_possible_truncation, reason = "degrees within ±25")]
             {
                 self.walk_pitch = p as f32;
             }
-            self.walk_until = tick + 30 + self.rng.below(120);
+            self.walk_until = tick + 60 + self.rng.below(160);
         }
         if self.side.is_some_and(|(_, until)| tick >= until) {
             self.side = None;
         }
         if self.side.is_none() && self.rng.chance(SIDE_GLANCE) {
-            let a = self.rng.range_f64(15.0, SIDE_MAX);
+            let a = self.rng.range_f64(10.0, SIDE_MAX);
             let a = if self.rng.chance(0.5) { a } else { -a };
-            #[allow(clippy::cast_possible_truncation, reason = "degrees within ±50")]
+            #[allow(clippy::cast_possible_truncation, reason = "degrees within ±30")]
             let a = a as f32;
             self.side = Some((a, tick + 8 + self.rng.below(25)));
         }
@@ -336,7 +341,7 @@ impl Human {
             .first()
             .map(|e| e.id);
         if let Some(id) = player
-            && self.rng.chance(0.05)
+            && self.rng.chance(0.02)
         {
             let until = tick + 40 + self.rng.below(60);
             return Some(Glance {
@@ -347,7 +352,7 @@ impl Human {
         if let Some((pos, at)) = world.last_sound
             && tick <= at + 2
             && dist_sq(pos, body.pos) < 256.0
-            && self.rng.chance(0.5)
+            && self.rng.chance(0.25)
         {
             let until = tick + 20 + self.rng.below(20);
             return Some(Glance {
@@ -363,7 +368,7 @@ impl Human {
             .first()
             .map(|e| e.id);
         if let Some(id) = mob
-            && self.rng.chance(0.02)
+            && self.rng.chance(0.01)
         {
             let until = tick + 30 + self.rng.below(30);
             return Some(Glance {
@@ -371,14 +376,14 @@ impl Human {
                 until,
             });
         }
-        if self.rng.chance(1.0 / 80.0) {
+        if self.rng.chance(1.0 / 250.0) {
             #[allow(
                 clippy::cast_possible_truncation,
-                reason = "angles in degrees within ±70"
+                reason = "angles in degrees within ±35"
             )]
             let (dy, p) = (
-                self.rng.range_f64(-70.0, 70.0) as f32,
-                self.rng.range_f64(-15.0, 20.0) as f32,
+                self.rng.range_f64(-35.0, 35.0) as f32,
+                self.rng.range_f64(-10.0, 12.0) as f32,
             );
             let until = tick + 30 + self.rng.below(50);
             return Some(Glance {
