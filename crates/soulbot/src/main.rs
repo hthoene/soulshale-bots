@@ -61,8 +61,8 @@ enum Cmd {
         /// Seed (default: from the name); bot i of a group gets seed + i.
         #[arg(long)]
         seed: Option<u64>,
-        /// Goal: short form (`obtain:iron_ingot:1`) or JSON.
-        #[arg(long, default_value = "idle")]
+        /// Goal: short form (`obtain:iron_ingot:1`) or JSON; default the seeded career.
+        #[arg(long, default_value = "career")]
         goal: String,
         /// Per-tick record: a file for one bot, a directory for several.
         #[arg(long)]

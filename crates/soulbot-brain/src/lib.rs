@@ -13,6 +13,7 @@
 //! are created from JSON specs through a [`GoalRegistry`]. All randomness comes from the bot's
 //! seeded [`Rng`]; nothing reads the wall clock.
 
+pub mod career;
 pub mod chat;
 pub mod direct;
 pub mod goals;
@@ -242,6 +243,10 @@ pub trait Goal: Debug + Send {
     }
     /// Continues from a [`Goal::progress`] of the same goal spec.
     fn resume(&mut self, _progress: &serde_json::Value) {}
+    /// The plan behind the goal and why, for status (only observed facts).
+    fn plan(&self) -> Option<serde_json::Value> {
+        None
+    }
 }
 
 /// State of the goal as a whole.
@@ -365,6 +370,11 @@ impl Brain {
     /// The goal's progress, to resume it after a restart.
     pub fn progress(&self) -> Option<serde_json::Value> {
         self.main_goal().progress()
+    }
+
+    /// The main goal's plan and why (see [`Goal::plan`]).
+    pub fn plan(&self) -> Option<serde_json::Value> {
+        self.main_goal().plan()
     }
 
     /// Continues the goal from a saved [`Brain::progress`].

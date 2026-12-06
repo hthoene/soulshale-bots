@@ -206,6 +206,14 @@ impl Goal for ChatControl {
             g.resume(progress);
         }
     }
+
+    fn plan(&self) -> Option<Value> {
+        let main = self.background.as_ref().and_then(|g| g.plan());
+        match &self.inner {
+            Some(c) => Some(json!({"chat_command": c.name(), "then": main})),
+            None => main,
+        }
+    }
 }
 
 /// Reads a command (lower case, without the name).
