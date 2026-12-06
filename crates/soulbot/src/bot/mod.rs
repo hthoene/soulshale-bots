@@ -31,8 +31,13 @@ use soulbot_trace::{Observation, Recorder, Rng, TickRecord};
 use soulbot_world::{SectionPool, World};
 use tokio::sync::{broadcast, mpsc, oneshot};
 
-/// How long a bot may run on its own timer when the server stops sending its time.
+/// How long beyond its sync interval the server may send no time before a bot runs on its
+/// own timer without limit.
 const TIME_SILENCE: Duration = Duration::from_secs(3);
+/// One server tick at 20 ticks per second.
+const TICK: Duration = Duration::from_millis(50);
+/// Ticks a bot may run beyond the server's sync interval while the next time packet is due.
+const SYNC_SLACK: u32 = 5;
 /// Most ticks one timer wake-up may run when catching up.
 const MAX_BURST: u32 = 5;
 /// Ticks after spawning (and after the setup commands) before the first decision: the
@@ -162,7 +167,12 @@ struct Bot {
     brain: Brain,
     rng: Rng,
     tick: u64,
-    budget: u32,
+    /// Ticks to run; negative when the bot ran ahead of a slower server.
+    budget: i64,
+    /// Ticks added to the budget on the bot's own clock since the last time packet.
+    credited: u32,
+    /// Game ticks between the server's last two time packets (Vanilla: 20).
+    sync_interval: u32,
     last_game_time: Option<i64>,
     last_time_at: Instant,
     sequence: i32,
@@ -318,6 +328,8 @@ impl Bot {
             brain,
             tick: 0,
             budget: 0,
+            credited: 0,
+            sync_interval: 20,
             last_game_time: None,
             last_time_at: Instant::now(),
             sequence: 0,
@@ -422,12 +434,24 @@ impl Bot {
             Event::Respawn(_) => {
                 self.body.velocity = [0.0; 3];
                 self.body.fall_distance = 0.0;
+                // A new player on the server: Vanilla's new `LocalPlayer` sends its sprint and
+                // keys again.
+                self.sent.sprinting = false;
+                self.sent.keys = 0;
             }
             Event::Time { game_time, .. } => {
+                let max = i64::from(MAX_BUDGET);
                 let passed = self
                     .last_game_time
-                    .map_or(1, |last| (game_time - last).clamp(0, i64::from(MAX_BUDGET)));
-                self.budget = (self.budget + u32::try_from(passed).unwrap_or(0)).min(MAX_BUDGET);
+                    .map_or(1, |last| (game_time - last).max(0));
+                // The server's ticks since its last time packet correct what the bot's own
+                // clock already credited (servers may sync less often than every 20 ticks).
+                self.budget =
+                    (self.budget + passed.min(max) - i64::from(self.credited)).clamp(-max, max);
+                if self.last_game_time.is_some() {
+                    self.sync_interval = u32::try_from(passed.clamp(1, 72_000)).unwrap_or(20);
+                }
+                self.credited = 0;
                 self.last_game_time = Some(*game_time);
                 self.last_time_at = Instant::now();
             }
@@ -566,14 +590,11 @@ impl Bot {
             self.conn.queue_body(&soulbot_net::out::player_loaded().0)?;
             self.loaded_sent = true;
         }
-        if self.last_time_at.elapsed() > TIME_SILENCE {
-            // The server stopped sending its time: run on the timer.
-            self.budget = self.budget.max(1);
-        }
+        self.credit_own_clock();
         let n = if self.budget > 20 {
-            self.budget.min(MAX_BURST)
+            MAX_BURST
         } else {
-            self.budget.min(1)
+            u32::try_from(self.budget.clamp(0, 2)).unwrap_or(0)
         };
         let started = Instant::now();
         for _ in 0..n {
@@ -588,6 +609,30 @@ impl Bot {
             }
         }
         Ok(())
+    }
+
+    /// Runs the bot on its own clock at 20 ticks per second between the server's time packets,
+    /// like a client: waiting for each packet made it stand still, then rush, when the server
+    /// syncs less often than every second. It stays at most one sync interval ahead of a
+    /// server that has fallen behind, unless the server stopped sending its time.
+    fn credit_own_clock(&mut self) {
+        let elapsed = self.last_time_at.elapsed();
+        if elapsed > TIME_SILENCE + TICK * self.sync_interval {
+            // The server stopped sending its time: run on the timer.
+            self.budget = self.budget.max(0) + 1;
+            self.credited = self.credited.saturating_add(1);
+            return;
+        }
+        if self.last_game_time.is_none() {
+            return;
+        }
+        let due = u32::try_from(elapsed.as_millis() / TICK.as_millis())
+            .unwrap_or(u32::MAX)
+            .min(self.sync_interval + SYNC_SLACK);
+        if due > self.credited {
+            self.budget = (self.budget + i64::from(due - self.credited)).min(i64::from(MAX_BUDGET));
+            self.credited = due;
+        }
     }
 
     /// A tick before decisions start: the setup commands go out on the first, the body
