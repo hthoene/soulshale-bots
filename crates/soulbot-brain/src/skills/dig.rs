@@ -1,7 +1,7 @@
 //! Breaking blocks like the Vanilla client (start, progress per tick, stop) and collecting
 //! what drops.
 
-use soulbot_data::destroy_progress_per_tick;
+use soulbot_data::{destroy_progress_per_tick, is_correct_tool};
 use soulbot_net::out::DigAction;
 use soulbot_net::{BlockPos, Face};
 use soulbot_path::{Goal as PathGoal, passable};
@@ -24,6 +24,8 @@ pub struct Digger {
     ticks: u32,
     finished_at: Option<u32>,
     aim_wait: u32,
+    /// The item in the hand when digging started.
+    started_with: u16,
 }
 
 impl Digger {
@@ -36,6 +38,7 @@ impl Digger {
             ticks: 0,
             finished_at: None,
             aim_wait: 0,
+            started_with: 0,
         }
     }
 
@@ -69,14 +72,15 @@ impl Digger {
             return Status::Failed(format!("{} out of reach", self.pos));
         }
         ctx.out.look_at(ctx.body, util::center(self.pos));
-        let tool = util::best_tool(ctx.world, ctx.data, state);
+        let choice = crate::wear::best_tool_slot(ctx.world, ctx.data, state);
+        let tool = choice.map_or(0, |s| ctx.world.inventory.get(s).item);
         if !self.started {
-            if tool != 0 {
-                match util::hold(ctx, |i| i == tool) {
-                    Held::Ready => {}
-                    Held::Pending => return Status::Running,
-                    Held::Missing => {}
-                }
+            let held = match choice {
+                Some(s) => util::hold_slot(ctx, s),
+                None => util::free_hand(ctx, state),
+            };
+            if held == Held::Pending {
+                return Status::Running;
             }
             if !util::aim_first(ctx, util::AIM_DEGREES, &mut self.aim_wait) {
                 return Status::Running;
@@ -88,11 +92,28 @@ impl Digger {
                 face: self.face,
             });
             self.started = true;
+            self.started_with = tool;
             let p = self.progress_per_tick(ctx, state, tool);
             if p >= 1.0 {
                 self.finished_at = Some(self.ticks);
             }
             return Status::Running;
+        }
+        let held = ctx.world.inventory.main_hand().item;
+        if is_correct_tool(ctx.data, self.started_with, state)
+            && !is_correct_tool(ctx.data, held, state)
+        {
+            // The tool broke: stop instead of digging on by hand for nothing; the goal
+            // plans again (a spare or a new tool).
+            ctx.out.act(Action::Dig {
+                action: DigAction::Abort,
+                pos: self.pos,
+                face: self.face,
+            });
+            return Status::Failed(format!(
+                "{} broke",
+                soulbot_data::item_name(self.started_with)
+            ));
         }
         self.progress += self.progress_per_tick(ctx, state, tool);
         if self.progress >= 1.0 {

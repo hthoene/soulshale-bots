@@ -4,19 +4,43 @@ use serde_json::{Value, json};
 use soulbot_brain::GoalState;
 use soulbot_data::{block_name, entity_name, item_name};
 use soulbot_net::{BlockPos, ItemStack};
-use soulbot_world::BlockView;
+use soulbot_world::{BlockView, Durability, World};
 
 use super::{Bot, Query};
 
 /// Most chat lines one query returns.
 const MAX_CHAT: usize = 256;
 
-fn stack(s: &ItemStack) -> Value {
+/// A stack as the server sent it: item, count and, for damageable items, the durability and
+/// enchantments from its components.
+fn stack(world: &World, s: &ItemStack) -> Value {
     if s.is_empty() {
-        Value::Null
-    } else {
-        json!({"item": item_name(s.item), "count": s.count})
+        return Value::Null;
     }
+    let mut v = json!({"item": item_name(s.item), "count": s.count});
+    if let Some(d) = Durability::of(s) {
+        v["durability"] = json!({
+            "remaining": d.remaining(),
+            "max": d.max,
+            "unbreakable": d.unbreakable,
+        });
+    }
+    let ench = world.enchantments(s);
+    if !ench.is_empty() {
+        v["enchantments"] = ench
+            .into_iter()
+            .map(|(n, l)| (n, json!(l)))
+            .collect::<serde_json::Map<_, _>>()
+            .into();
+    }
+    v
+}
+
+/// [`stack`] with its slot.
+fn slot_stack(world: &World, slot: usize, s: &ItemStack) -> Value {
+    let mut v = stack(world, s);
+    v["slot"] = json!(slot);
+    v
 }
 
 fn round(v: f64) -> f64 {
@@ -80,7 +104,7 @@ impl Bot {
         let inv = &self.world.inventory;
         let slots: Vec<Value> = (0..soulbot_world::slot::COUNT)
             .filter(|&s| !inv.get(s).is_empty())
-            .map(|s| json!({"slot": s, "item": item_name(inv.get(s).item), "count": inv.get(s).count}))
+            .map(|s| slot_stack(&self.world, s, inv.get(s)))
             .collect();
         let totals: serde_json::Map<String, Value> = inv
             .totals()
@@ -93,16 +117,16 @@ impl Bot {
                 "title": m.title,
                 "slots": m.slots.iter().take(m.own_slots()).enumerate()
                     .filter(|(_, s)| !s.is_empty())
-                    .map(|(i, s)| json!({"slot": i, "item": item_name(s.item), "count": s.count}))
+                    .map(|(i, s)| slot_stack(&self.world, i, s))
                     .collect::<Vec<_>>(),
                 "offers": m.offers.len(),
             })
         });
         json!({
             "selected": inv.selected,
-            "main_hand": stack(inv.main_hand()),
-            "offhand": stack(inv.offhand()),
-            "carried": stack(&inv.carried),
+            "main_hand": stack(&self.world, inv.main_hand()),
+            "offhand": stack(&self.world, inv.offhand()),
+            "carried": stack(&self.world, &inv.carried),
             "totals": totals,
             "slots": slots,
             "menu": menu,
