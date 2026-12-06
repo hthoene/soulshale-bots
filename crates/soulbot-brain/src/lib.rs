@@ -700,6 +700,8 @@ impl Brain {
                 // One-off reflexes rest a while after they ran.
                 let rest = match kind {
                     reflex::Kind::Collect | reflex::Kind::Torch => 100,
+                    // The water left behind drains first (no blocks into what recedes).
+                    reflex::Kind::Seal => 60,
                     reflex::Kind::Sleep => 600,
                     _ => 0,
                 };
