@@ -285,6 +285,8 @@ impl Bot {
         session: soulbot_net::Session,
         name: Arc<str>,
     ) -> Result<Self, String> {
+        let mut cfg = cfg;
+        soulbot_brain::career::seed_spec(&mut cfg.goal, cfg.seed);
         let goal = shared.goals.create(&cfg.goal)?;
         let mut brain = Brain::new(goal);
         let progress = cfg.progress_file.clone().map(|path| {
@@ -827,6 +829,9 @@ impl Bot {
     }
 
     fn set_goal(&mut self, spec: &Value) -> Result<String, String> {
+        let mut spec = spec.clone();
+        soulbot_brain::career::seed_spec(&mut spec, self.cfg.seed);
+        let spec = &spec;
         let goal = self.shared.goals.create(spec)?;
         let mut out = Output::default();
         let mut ctx = Ctx {

@@ -39,7 +39,10 @@ A goal is what a bot works on until it is done. On the command line it has a sho
 | `mine` | `mine:oak_log:10` | Mines blocks of a kind. |
 | `goto` | `goto:100,64,-20` | Walks there, digging and building as needed. |
 | `follow` | `follow:Alex` | Keeps close to a player. |
-| `explore` | `explore` | Wanders in seeded random directions. |
+| `career` | `career` | The default of `soulbot run`: gears up like a player (stone tools, then iron tools, a shield, full iron armour worn, torches, food, a bed), then works through a weighted catalogue of goals whose prerequisites hold: travelling far, mining coal, iron and diamonds, hunting, farming, a shelter, trading, breeding, fishing, an enchanting table and enchanting, preparing for and entering the Nether (only with iron gear, food and a lit portal in sight), crafting useful things, putting bulk blocks into a chest when the inventory is full. Seeded by the bot's seed (the same seed makes the same choices); about one bot in five starts with another goal than gear. Progress survives restarts; `status` shows the plan (`plan`: the step, the observed facts it was chosen on, what is done or failed). Any explicit goal replaces it. |
+| `gear` | `gear:iron` | Gears up to a tier (`stone`, `iron`, `diamond`); a better tier of a piece counts. |
+| `travel` | `travel:600` | Travels that many blocks from where it starts along one heading (`heading` in degrees, default seeded), turning aside where blocked. |
+| `explore` | `explore` | Explores on and on along a seeded heading that drifts slowly: new chunks and biomes instead of circles. |
 | `kill` | `kill:zombie:3` | Hunts entities of a type. |
 | `farm` | `{"type":"farm","radius":16}` | Harvests ripe crops and replants them. |
 | `build` | `build:wall:cobblestone:4` | Builds a pillar, wall, floor or small hut. |

@@ -77,17 +77,7 @@ impl Default for GoalRegistry {
                 Ok(Box::new(crate::hunger::GetFood::new(points)))
             },
         );
-        r.register(
-            "explore",
-            "Wander around in seeded random directions.",
-            |v| {
-                let d = i32::try_from(v.get("distance").and_then(Value::as_i64).unwrap_or(48))
-                    .unwrap_or(48);
-                Ok(Box::new(Repeat::new("explore", move || {
-                    Box::new(Explore::surface(d, 1)) as Box<dyn Skill>
-                })))
-            },
-        );
+        crate::career::register(&mut r);
         r.register("mine", "Mine blocks: {block, count}.", |v| {
             Ok(Box::new(Mine::new(
                 block_param(v, "block")?,
@@ -237,6 +227,11 @@ pub fn parse_spec(text: &str) -> Result<Value, String> {
         "fish" => {
             json!({"type": kind, "count": a.and_then(|c| c.parse::<u64>().ok()).unwrap_or(1)})
         }
+        "travel" => match a.and_then(|c| c.parse::<u64>().ok()) {
+            Some(distance) => json!({"type": kind, "distance": distance}),
+            None => json!({"type": kind}),
+        },
+        "gear" => json!({"type": kind, "tier": a.unwrap_or("iron")}),
         "food" => match a.and_then(|c| c.parse::<u64>().ok()) {
             Some(points) => json!({"type": kind, "points": points}),
             None => json!({"type": kind}),
@@ -951,6 +946,10 @@ impl Goal for Sequence {
     fn progress(&self) -> Option<Value> {
         let current = self.goals.front().and_then(|g| g.progress());
         Some(json!({"done": self.done, "current": current}))
+    }
+
+    fn plan(&self) -> Option<Value> {
+        self.goals.front().and_then(|g| g.plan())
     }
 
     fn resume(&mut self, progress: &Value) {

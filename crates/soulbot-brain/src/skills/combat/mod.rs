@@ -17,6 +17,7 @@ use soulbot_path::Goal as PathGoal;
 use soulbot_world::{BlockView, Entity, World};
 
 pub use disengage::{Disengage, Shelter};
+pub use gear::equip;
 pub use retreat::Retreat;
 use tactics::{REACH, Spacing, Style};
 

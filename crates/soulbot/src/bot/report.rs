@@ -85,6 +85,7 @@ impl Bot {
             "time_of_day": self.world.time_of_day(),
             "goal": self.brain.goal_name(),
             "goal_state": goal_state,
+            "plan": self.brain.plan(),
             "activity": self.brain.activity(),
             "direct": self.brain.direct_action(),
             "reflex": self.brain.reflex_name(),
