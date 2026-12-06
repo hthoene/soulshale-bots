@@ -9,11 +9,12 @@ use soulshale_protocol::packets::common::ClientInfo;
 use soulshale_protocol::packets::configuration::serverbound as csb;
 use soulshale_protocol::packets::handshake::{Intent, Intention};
 use soulshale_protocol::packets::login::{
-    CookieResponse, CustomQueryAnswer, Hello, LoginAcknowledged,
+    CookieRequest, CookieResponse, CustomQuery, CustomQueryAnswer, Hello, LoginAcknowledged,
+    LoginDisconnect,
 };
-use soulshale_protocol::sets::{ClientboundConfiguration, ClientboundLogin};
-use soulshale_protocol::types::Uuid;
-use soulshale_protocol::{Packet, State};
+use soulshale_protocol::sets::ClientboundConfiguration;
+use soulshale_protocol::types::{GameProfile, Uuid};
+use soulshale_protocol::{Decode, Packet, State};
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
 
@@ -21,6 +22,8 @@ use crate::NetResult;
 
 /// Bytes read per `read` call.
 const READ_CHUNK: usize = 16 * 1024;
+/// `login_finished` option flag: compression (`ConnectionOptionsPacket.FLAG_COMPRESSION`).
+const OPTION_COMPRESSION: u8 = 2;
 /// Most time a login and configuration may take.
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -193,31 +196,19 @@ impl Connection {
             profile_id: uuid,
         })?;
         self.flush().await?;
+        // Since 26.4 `setup_compression` only names the threshold; `login_finished` switches
+        // compression on (option flag 2) after the client's `login_acknowledged`.
+        let mut threshold = None;
         loop {
             let frame = self.wait_frame().await?;
-            match ClientboundLogin::decode(&frame).map_err(|e| format!("login: {e}"))? {
-                ClientboundLogin::LoginCompression(c) => {
-                    self.encoder.set_compression(c.threshold);
-                    self.decoder.set_compression(c.threshold);
+            if let Some(options) = self.login_packet(&frame, &mut threshold)? {
+                self.queue(&LoginAcknowledged)?;
+                self.flush().await?;
+                if let Some(t) = threshold.filter(|_| options & OPTION_COMPRESSION != 0) {
+                    self.encoder.set_compression(t);
+                    self.decoder.set_compression(t);
                 }
-                ClientboundLogin::LoginFinished(_) => {
-                    self.queue(&LoginAcknowledged)?;
-                    break;
-                }
-                ClientboundLogin::LoginDisconnect(d) => {
-                    return Err(format!("login refused: {}", d.reason.0.plain()));
-                }
-                ClientboundLogin::EncryptionRequest(_) => {
-                    return Err("the server is in online mode; bots need offline mode".into());
-                }
-                ClientboundLogin::CustomQuery(q) => self.queue(&CustomQueryAnswer {
-                    transaction_id: q.transaction_id,
-                    payload: None,
-                })?,
-                ClientboundLogin::CookieRequest(c) => self.queue(&CookieResponse {
-                    key: c.key,
-                    payload: None,
-                })?,
+                break;
             }
             self.flush().await?;
         }
@@ -229,6 +220,45 @@ impl Connection {
         let mut session = self.configure().await?;
         session.uuid = uuid.0;
         Ok(session)
+    }
+
+    /// Handles one login packet; `Some(options)` once `login_finished` arrived. Decoded by
+    /// packet id, so the bots follow the generated ids of the pinned version.
+    fn login_packet(&mut self, frame: &[u8], threshold: &mut Option<i32>) -> NetResult<Option<u8>> {
+        use ids::login::clientbound as id;
+        let mut r = Reader::new(frame);
+        let err = |e: soulshale_protocol::Error| format!("login: {e}");
+        match r.varint().map_err(err)? {
+            id::SETUP_COMPRESSION => *threshold = Some(r.varint().map_err(err)?),
+            id::LOGIN_FINISHED => {
+                GameProfile::decode(&mut r).map_err(err)?;
+                Uuid::decode(&mut r).map_err(err)?;
+                return Ok(Some(u8::decode(&mut r).map_err(err)?));
+            }
+            id::LOGIN_DISCONNECT => {
+                let d = LoginDisconnect::decode(&mut r).map_err(err)?;
+                return Err(format!("login refused: {}", d.reason.0.plain()));
+            }
+            id::KEY | id::APPLY_OPTIONS => {
+                return Err("the server is in online mode; bots need offline mode".into());
+            }
+            id::CUSTOM_QUERY => {
+                let q = CustomQuery::decode(&mut r).map_err(err)?;
+                self.queue(&CustomQueryAnswer {
+                    transaction_id: q.transaction_id,
+                    payload: None,
+                })?;
+            }
+            id::COOKIE_REQUEST => {
+                let c = CookieRequest::decode(&mut r).map_err(err)?;
+                self.queue(&CookieResponse {
+                    key: c.key,
+                    payload: None,
+                })?;
+            }
+            other => return Err(format!("login: unexpected packet {other}")),
+        }
+        Ok(None)
     }
 
     /// The configuration phase (also after `start_configuration` in play); ends in play.

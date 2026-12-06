@@ -417,6 +417,12 @@ impl Bot {
             Event::EntityMotion { id, velocity } if *id == self.world.player.entity_id => {
                 self.body.velocity = *velocity;
             }
+            Event::AddMotion { id, impulse } if *id == self.world.player.entity_id => {
+                // `ClientPacketListener.handleAddEntityMotion`: `addDeltaMovement`.
+                for (v, i) in self.body.velocity.iter_mut().zip(impulse) {
+                    *v += i;
+                }
+            }
             Event::Respawn(_) => {
                 self.body.velocity = [0.0; 3];
                 self.body.fall_distance = 0.0;

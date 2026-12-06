@@ -155,6 +155,12 @@ pub enum Event {
         id: i32,
         velocity: [f64; 3],
     },
+    /// `add_entity_motion`: an impulse added to the entity's movement (explosion knockback,
+    /// since 26.4 no longer part of `explode`).
+    AddMotion {
+        id: i32,
+        impulse: [f64; 3],
+    },
     /// `set_entity_data`: the item of an item entity, the pose (sleeping, …), the health and
     /// flags of a living entity and a creeper's fuse direction, when the packet carries them.
     EntityData {
@@ -359,7 +365,7 @@ fn entities(packet: i32, r: &mut Reader<'_>) -> Result<Option<Event>> {
             let s = EntityPositionSync::decode(r)?;
             let p = match s.path {
                 PositionPath::Linear(p) => p,
-                PositionPath::Stepped(steps) => match steps.last() {
+                PositionPath::Stepped(steps, _) => match steps.last() {
                     Some((p, _)) => *p,
                     None => return Ok(None),
                 },
@@ -388,6 +394,14 @@ fn entities(packet: i32, r: &mut Reader<'_>) -> Result<Option<Event>> {
             Event::EntityMotion {
                 id: m.entity_id,
                 velocity: [v.x, v.y, v.z],
+            }
+        }
+        id::ADD_ENTITY_MOTION => {
+            let id = r.varint()?;
+            let v = soulshale_protocol::types::LpVec3::decode(r)?.0;
+            Event::AddMotion {
+                id,
+                impulse: [v.x, v.y, v.z],
             }
         }
         id::SET_ENTITY_DATA => return entity_data(r),
@@ -600,7 +614,7 @@ fn delta_blocks(delta: &VecDelta) -> [f64; 3] {
     };
     match delta {
         VecDelta::Linear(d) => add(d),
-        VecDelta::Stepped(steps) => steps.iter().for_each(|(_, d)| add(d)),
+        VecDelta::Stepped(steps, _) => steps.iter().for_each(|(_, d)| add(d)),
     }
     out
 }

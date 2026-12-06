@@ -421,6 +421,18 @@ impl World {
                     e.velocity = *velocity;
                 }
             }
+            Event::AddMotion { id, impulse } => {
+                let v = if *id == self.player.entity_id {
+                    Some(&mut self.player.velocity)
+                } else {
+                    self.entities.get_mut(id).map(|e| &mut e.velocity)
+                };
+                if let Some(v) = v {
+                    for (v, i) in v.iter_mut().zip(impulse) {
+                        *v += i;
+                    }
+                }
+            }
             Event::EntityData {
                 id,
                 item,

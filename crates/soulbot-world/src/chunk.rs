@@ -145,15 +145,17 @@ fn read_container(
     block: bool,
     biome_count: usize,
 ) -> soulshale_protocol::Result<Option<Section>> {
-    let entries = if block { VOLUME } else { 64 };
+    // Since 26.4 biomes are per block too (`Strategy.createForBiomes`: 16 per axis).
+    let entries = VOLUME;
     let read_bits = r.u8()?;
     // Vanilla's `Strategy`: which configuration a bit count selects.
     let (bits, direct) = match (block, read_bits) {
         (_, 0) => (0, false),
         (true, 1..=4) => (4, false),
-        (true, 5..=8) | (false, 1..=3) => (read_bits, false),
+        (true, 5..=8) | (false, 1..=8) => (read_bits, false),
         (true, _) => (global_bits(soulbot_data::tables::block::STATE_COUNT), true),
-        (false, _) => (global_bits(biome_count), true),
+        // `Configuration.Global` stores with the bit count the packet names.
+        (false, _) => (read_bits.max(global_bits(biome_count)), true),
     };
     let mut palette = Vec::new();
     if bits == 0 {
