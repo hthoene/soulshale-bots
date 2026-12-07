@@ -90,9 +90,16 @@ impl GoTo {
         }
         let mut opts = util::path_options(ctx.world, ctx.keep, self.dig, self.place);
         let start = util::standing_block(ctx);
-        opts.max_nodes = soulbot_path::node_budget(start, &self.goal, opts.max_nodes);
+        let max = opts.max_nodes;
+        opts.max_nodes = soulbot_path::node_budget(start, &self.goal, max);
         opts.avoid.clone_from(&self.avoid);
-        let path = find_path(ctx.world, ctx.data, start, &self.goal, &opts);
+        let mut path = find_path(ctx.world, ctx.data, start, &self.goal, &opts);
+        if path.steps.is_empty() && !path.complete && opts.max_nodes < max {
+            // The budget follows the distance, but a goal close by can need a long way
+            // (digging down to an ore under the feet): search once more with the full one.
+            opts.max_nodes = max;
+            path = find_path(ctx.world, ctx.data, start, &self.goal, &opts);
+        }
         if path.steps.is_empty() && !path.complete {
             return Err(format!("no path from {start} ({} nodes)", path.expanded));
         }
@@ -485,7 +492,9 @@ impl Skill for Explore {
                     let d = f64::from(self.distance);
                     let x = feet.x + soulbot_net::floor_i32(a.cos() * d);
                     let z = feet.z + soulbot_net::floor_i32(a.sin() * d);
-                    PathGoal::Near(BlockPos::new(x, feet.y, z), 8.0)
+                    // Arriving near the point still means a few blocks walked (a short leg
+                    // would else count as arrived where it starts).
+                    PathGoal::Near(BlockPos::new(x, feet.y, z), (d / 2.0).min(8.0))
                 }
             };
             self.walk = Some(GoTo::new(goal, "explore"));

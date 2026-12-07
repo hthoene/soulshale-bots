@@ -687,6 +687,7 @@ impl Bot {
                 tick: self.tick,
                 out: &mut out,
                 keep: &[],
+                avoid: &[],
                 head: self.human.as_ref().and_then(|h| h.shown()),
             };
             self.brain.tick(&mut ctx);
@@ -890,6 +891,7 @@ impl Bot {
             tick: self.tick,
             out: &mut out,
             keep: &[],
+            avoid: &[],
             head: self.human.as_ref().and_then(|h| h.shown()),
         };
         self.brain.set_goal(goal, &mut ctx);

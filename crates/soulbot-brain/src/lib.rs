@@ -180,6 +180,9 @@ pub struct Ctx<'a> {
     /// Items the goal collects: never placed as scaffolding or thrown away (set by the
     /// [`Brain`] from [`Goal::keeps`]).
     pub keep: &'a [u16],
+    /// Blocks the bot failed to get to, with the tick until which the planner leaves them
+    /// alone (like a player who gives up on an ore it cannot reach and takes another).
+    pub avoid: &'a [(BlockPos, u64)],
     /// The rotation others see when the bot is humanlike (the head turns smoothly after
     /// the body); `None` when it is not.
     pub head: Option<[f32; 2]>,
@@ -214,6 +217,12 @@ pub trait Skill: Debug + Send {
     fn cancel(&mut self, _ctx: &mut Ctx<'_>) {}
     /// In the middle of work an interruption would waste (a started dig): needs and
     /// one-off reflexes wait until it is done.
+    /// The block this skill works on: when the skill fails, the planner leaves it alone for
+    /// a while.
+    fn target(&self) -> Option<BlockPos> {
+        None
+    }
+
     fn busy(&self) -> bool {
         false
     }
@@ -293,6 +302,9 @@ struct Direct {
     started: u64,
 }
 
+/// How long a block the bot failed to get to is left alone (two minutes).
+const AVOID_TICKS: u64 = 2400;
+
 /// The decision maker of one bot.
 #[derive(Debug)]
 pub struct Brain {
@@ -324,6 +336,8 @@ pub struct Brain {
     upkeep_at: u64,
     upkeep: Option<String>,
     hand: wear::HandWatch,
+    /// See [`Ctx::avoid`].
+    avoid: Vec<(BlockPos, u64)>,
 }
 
 impl Brain {
@@ -350,6 +364,7 @@ impl Brain {
             upkeep_at: 0,
             upkeep: None,
             hand: wear::HandWatch::default(),
+            avoid: Vec::new(),
         }
     }
 
@@ -508,6 +523,8 @@ impl Brain {
             self.keep_at = ctx.tick + 20;
         }
         let keep = std::mem::take(&mut self.keep);
+        self.avoid.retain(|&(_, until)| ctx.tick < until);
+        let avoid = self.avoid.clone();
         {
             let mut inner = Ctx {
                 world: ctx.world,
@@ -517,6 +534,7 @@ impl Brain {
                 tick: ctx.tick,
                 out: &mut *ctx.out,
                 keep: &keep,
+                avoid: &avoid,
                 head: ctx.head,
             };
             self.decide(&mut inner);
@@ -625,6 +643,10 @@ impl Brain {
             if let Status::Failed(why) = &status {
                 ctx.out.decide(format!("{name} failed: {why}"));
                 self.failures += 1;
+                if let Some(p) = skill.target() {
+                    self.avoid.retain(|&(q, _)| q != p);
+                    self.avoid.push((p, ctx.tick + AVOID_TICKS));
+                }
             } else {
                 // Only failures without a success in between end the goal, so long-lived
                 // bots (explore, chat) are not stopped by failures spread over hours.
@@ -713,6 +735,8 @@ impl Brain {
                     // The water left behind drains first (no blocks into what recedes).
                     reflex::Kind::Seal => 60,
                     reflex::Kind::Sleep => 600,
+                    // Out of a shelter, the goal gets going (digging out of a held one).
+                    reflex::Kind::Shelter => 600,
                     _ => 0,
                 };
                 self.reflexes.cool_down(kind, ctx.tick + rest);

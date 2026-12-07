@@ -407,13 +407,22 @@ impl Disengage {
 
 /// The last resort against a fight the bot can neither win nor run from: dig three blocks
 /// down, close the hole above with the cheapest block, wait until the danger is gone (or
-/// day comes), then climb out again.
+/// day comes), then climb out again. A bot already shut in (a hole, a closed cave) holds
+/// the spot instead ([`Shelter::hold`]).
 #[derive(Debug)]
 pub struct Shelter {
     top: Option<BlockPos>,
     dig: Option<Digger>,
     cover: Option<Place>,
     closed: bool,
+    /// Holding a closed space the bot is already in: no digging, and the goal digs its way
+    /// out afterwards.
+    hold: bool,
+    /// Every gap around the body is closed (or cannot be).
+    sealed: bool,
+    seal: Option<(BlockPos, Place)>,
+    /// Gaps that could not be closed.
+    open: Vec<BlockPos>,
     out: Option<GoTo>,
     eat: Option<Eat>,
     /// No eating before this tick (after eating failed).
@@ -433,6 +442,10 @@ impl Shelter {
             dig: None,
             cover: None,
             closed: false,
+            hold: false,
+            sealed: false,
+            seal: None,
+            open: Vec::new(),
             out: None,
             eat: None,
             eat_after: 0,
@@ -440,6 +453,56 @@ impl Shelter {
             waited: 0,
             started: 0,
         }
+    }
+
+    /// Holds the closed space the bot is in: closes the gaps around it (beside the feet and
+    /// the head, above the head), then waits like a dug shelter.
+    pub fn hold() -> Self {
+        Self {
+            closed: true,
+            hold: true,
+            ..Self::new()
+        }
+    }
+
+    /// One step of closing what is open around the body with the cheapest block, so mobs
+    /// neither get in nor hit through a gap; `None` when nothing is left to close.
+    fn seal_step(&mut self, ctx: &mut Ctx<'_>) -> Option<Status> {
+        if let Some((pos, place)) = self.seal.as_mut() {
+            match place.tick(ctx) {
+                Status::Running => return Some(Status::Running),
+                Status::Done => {}
+                Status::Failed(_) => self.open.push(*pos),
+            }
+            self.seal = None;
+        }
+        let block = util::cheapest_scaffold(ctx.world, ctx.keep)?;
+        let feet = ctx.world.feet();
+        let head = feet.up();
+        let sides = [(1, 0), (-1, 0), (0, 1), (0, -1)];
+        let gaps: Vec<BlockPos> = [feet, head]
+            .into_iter()
+            .flat_map(|p| sides.map(|(x, z)| p.offset(x, 0, z)))
+            .chain([head.up()])
+            .filter(|p| !self.open.contains(p) && gap(ctx.world, *p))
+            .collect();
+        for p in gaps {
+            if let Some(e) = ctx.world.nearby_entities(4.0, |e| inside(e, p)).first() {
+                if is_threat(e, ctx.world, ctx.tick) {
+                    // A mob in the gap: it hits through it, so fighting back comes first.
+                    return Some(Status::Failed(format!("{} in the gap at {p}", e.name())));
+                }
+                continue;
+            }
+            // Only what can be placed from here: walking off would leave the shelter.
+            if util::place_aim(ctx, p).is_none() {
+                self.open.push(p);
+                continue;
+            }
+            self.seal = Some((p, Place::new(p, block)));
+            return Some(Status::Running);
+        }
+        None
     }
 
     /// Whether a shelter can be dug where the bot stands: three diggable blocks below
@@ -497,6 +560,19 @@ impl Shelter {
     }
 }
 
+/// A space a mob could walk or reach through: no collision, or one a block replaces.
+fn gap(world: &World, p: BlockPos) -> bool {
+    world.state(p).is_some_and(|s| {
+        s.collision_shape().is_empty() || s.has(soulbot_data::tables::block::flags::REPLACEABLE)
+    })
+}
+
+/// Whether the entity's body is in the block (mobs are up to two blocks tall).
+fn inside(e: &Entity, p: BlockPos) -> bool {
+    let f = |v: f64| soulbot_net::floor_i32(v);
+    f(e.pos[0]) == p.x && f(e.pos[2]) == p.z && (f(e.pos[1]) == p.y || f(e.pos[1]) + 1 == p.y)
+}
+
 /// Whether digging the block (with the best tool the bot carries) drops a scaffold block.
 fn gives_scaffold(ctx: &Ctx<'_>, p: BlockPos) -> bool {
     let Some(state) = ctx.world.state(p) else {
@@ -522,6 +598,8 @@ impl Skill for Shelter {
     fn name(&self) -> String {
         if self.out.is_some() {
             "shelter: climbing out".to_owned()
+        } else if self.closed && !self.sealed {
+            "shelter: sealing".to_owned()
         } else if self.closed {
             "shelter: waiting it out".to_owned()
         } else {
@@ -616,10 +694,17 @@ impl Skill for Shelter {
                 Status::Failed(e) => return Status::Failed(e),
             }
         }
+        if !self.sealed {
+            if let Some(status) = self.seal_step(ctx) {
+                return status;
+            }
+            self.sealed = true;
+            ctx.out.note("shelter sealed");
+        }
         // Waiting: eat to keep healing, until nothing threatens within 24 blocks for a while
         // (climbing out takes seconds, and a mob that arrives meanwhile finds the bot half out
-        // of the hole; when still weak: nothing within 32, mobs that only wandered off come
-        // back), or day comes.
+        // of the hole; when still weak: nothing within 32 and no night, mobs that only
+        // wandered off come back and more spawn), or day comes.
         let p = &ctx.world.player;
         let hungry = p.food <= 14 || (p.health < 20.0 && p.food < 20);
         let can_eat = ctx.tick >= self.eat_after && util::food_to_eat(ctx.world).is_some();
@@ -637,13 +722,20 @@ impl Skill for Shelter {
             .nearby_entities(24.0, |e| is_threat(e, ctx.world, ctx.tick))
             .len();
         self.quiet = if threats == 0 { self.quiet + 1 } else { 0 };
-        let day = !ctx.world.is_night() && threats == 0;
+        let night = ctx.world.is_night();
+        let day = !night && threats == 0;
         let ready = ctx.world.player.health >= 12.0
-            || ctx
-                .world
-                .nearby_entities(32.0, |e| is_threat(e, ctx.world, ctx.tick))
-                .is_empty();
-        if (self.quiet > 100 && ready) || day || ctx.tick > self.started + 12_000 {
+            || (!night
+                && ctx
+                    .world
+                    .nearby_entities(32.0, |e| is_threat(e, ctx.world, ctx.tick))
+                    .is_empty());
+        // Waiting long only ends by day (out into the night weak is what the shelter avoids).
+        let waited = ctx.tick > self.started + if night { 24_000 } else { 12_000 };
+        if (self.quiet > 100 && ready) || day || waited {
+            if self.hold {
+                return Status::Done;
+            }
             self.out = Some(GoTo::new(PathGoal::Block(top), "out of the shelter"));
         }
         Status::Running

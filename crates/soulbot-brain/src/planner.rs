@@ -147,11 +147,7 @@ impl Planner<'_, '_> {
     }
 
     fn nearest_block(&self, pred: impl Fn(BlockState) -> bool) -> Option<BlockPos> {
-        self.ctx
-            .world
-            .find_blocks(self.ctx.world.feet(), SEARCH_RADIUS, 1, pred)
-            .first()
-            .copied()
+        crate::util::nearest_block(self.ctx, SEARCH_RADIUS, pred)
     }
 
     fn block_near(&self, name: &str, radius: i32) -> bool {

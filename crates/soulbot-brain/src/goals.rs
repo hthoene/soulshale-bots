@@ -553,13 +553,9 @@ impl Goal for Mine {
             return Plan::Done;
         }
         let b = self.block;
-        match ctx
-            .world
-            .find_blocks(ctx.world.feet(), 48, 1, |s| s.block().0 == b)
-            .first()
-        {
+        match crate::util::nearest_block(ctx, 48, |s| s.block().0 == b) {
             // Like a player: first the tool the block needs to drop anything.
-            Some(&p) => match planner::tool_first(ctx, p) {
+            Some(p) => match planner::tool_first(ctx, p) {
                 Some(Next::Do(s)) => Plan::Skill(s),
                 Some(Next::Impossible(why)) => {
                     ctx.out.note(format!("no tool for {}: {why}", self.name()));
