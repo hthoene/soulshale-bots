@@ -717,19 +717,14 @@ impl Skill for Shelter {
             }
             self.eat = None;
         }
-        let threats = ctx
-            .world
-            .nearby_entities(24.0, |e| is_threat(e, ctx.world, ctx.tick))
-            .len();
+        let me = ctx.body.pos;
+        let danger = |e: &Entity| is_threat(e, ctx.world, ctx.tick) && !assess::out_of_reach(e, me);
+        let threats = ctx.world.nearby_entities(24.0, danger).len();
         self.quiet = if threats == 0 { self.quiet + 1 } else { 0 };
         let night = ctx.world.is_night();
         let day = !night && threats == 0;
         let ready = ctx.world.player.health >= 12.0
-            || (!night
-                && ctx
-                    .world
-                    .nearby_entities(32.0, |e| is_threat(e, ctx.world, ctx.tick))
-                    .is_empty());
+            || (!night && ctx.world.nearby_entities(32.0, danger).is_empty());
         // Waiting long only ends by day (out into the night weak is what the shelter avoids).
         let waited = ctx.tick > self.started + if night { 24_000 } else { 12_000 };
         if (self.quiet > 100 && ready) || day || waited {
