@@ -171,6 +171,14 @@ pub fn reachable(world: &World, me: [f64; 3], e: &Entity) -> bool {
     ground && (e.pos[1] - me[1]).abs() < 3.5
 }
 
+/// A mob that fights only up close, far above or below the bot (a cave under it, a ledge
+/// over it): it is no part of a fight now. It has to find a way first, and is judged again
+/// when it comes closer; neither can the bot get to it.
+pub fn out_of_reach(e: &Entity, me: [f64; 3]) -> bool {
+    matches!(tactics::style(e.name()), Style::Melee | Style::Creeper)
+        && (e.pos[1] - me[1]).abs() >= 3.5
+}
+
 /// What the bot can shoot with: a bow with arrows hits anything, snowballs only blazes.
 fn can_shoot(world: &World, e: &Entity) -> bool {
     let has = |n: &str| soulbot_data::item(n).is_some_and(|i| world.inventory.count(i) > 0);
@@ -254,7 +262,7 @@ fn estimate(ctx: &Ctx<'_>, single_file: bool, here: bool, extra: Option<i32>) ->
         .iter()
         .any(|e| matches!(e.name(), "spider" | "cave_spider"));
     let mut foes: Vec<Foe> = Vec::with_capacity(mobs.len());
-    for e in &mobs {
+    for e in mobs.iter().filter(|e| !out_of_reach(e, me)) {
         let style = tactics::style(e.name());
         let dist = e.dist_sq(me).sqrt();
         let melee = matches!(style, Style::Melee | Style::Enderman | Style::Creeper);

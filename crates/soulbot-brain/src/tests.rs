@@ -334,3 +334,24 @@ fn shut_in_weak_bot_holds_instead_of_fleeing() {
     });
     assert!(matches!(want, Some(crate::reflex::Want::Hold)), "{want:?}");
 }
+
+#[test]
+fn a_zombie_in_a_cave_far_below_is_no_hopeless_fight() {
+    let mut w = air_world(&ground(64));
+    w.player.health = 20.0;
+    w.player.food = 20;
+    w.inventory
+        .set(slot::HOTBAR, ItemStack::new(item("stone_sword"), 1));
+    w.apply(&Event::AddEntity {
+        id: 7,
+        uuid: 7,
+        kind: soulbot_data::entity_type("zombie").unwrap(),
+        pos: [3.5, 51.0, 0.5],
+        data: 0,
+    });
+    let body = body_at(&mut w, [0.5, 65.0, 0.5]);
+    let odds = with_ctx(&w, &body, 100, &[], |ctx| {
+        crate::skills::assess::assess(ctx)
+    });
+    assert!(odds.ratio < 1.0, "{odds:?}");
+}
