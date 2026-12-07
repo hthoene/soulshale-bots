@@ -44,7 +44,7 @@ fn drops(table: &Value, item_tags: &TagSet) -> Vec<Drop> {
         .into_iter()
         .flatten()
     {
-        let certain = !has_chance(pool.get("conditions"));
+        let certain = !has_chance(pool);
         for entry in pool
             .get("entries")
             .and_then(Value::as_array)
@@ -63,7 +63,7 @@ fn entry_drops(entry: &Value, certain: bool, item_tags: &TagSet, out: &mut Vec<D
     if needs_special_tool(entry) {
         return;
     }
-    let certain = certain && !has_chance(entry.get("conditions"));
+    let certain = certain && !has_chance(entry);
     match entry.get("type").and_then(Value::as_str) {
         Some("minecraft:item") => {
             if let Some(item) = entry
@@ -109,24 +109,32 @@ fn entry_drops(entry: &Value, certain: bool, item_tags: &TagSet, out: &mut Vec<D
     }
 }
 
-/// Whether `entry` only applies with silk touch or shears.
-fn needs_special_tool(entry: &Value) -> bool {
-    let text = entry.get("conditions").map(Value::to_string);
-    let direct = entry
-        .get("condition")
-        .and_then(Value::as_str)
-        .is_some_and(|c| c.contains("silk_touch") || c.contains("shears"));
-    direct
-        || text.is_some_and(|t| {
-            t.contains("silk_touch") || t.contains("minecraft:shears") || t.contains("can_shear")
-        })
+/// The conditions of a pool or entry as text: a list (`conditions`) or a single one
+/// (`condition`: an object, or a reference to a predicate file by name).
+fn conditions(v: &Value) -> Option<String> {
+    let text: Vec<String> = ["conditions", "condition"]
+        .iter()
+        .filter_map(|k| v.get(*k))
+        .map(Value::to_string)
+        .collect();
+    (!text.is_empty()).then(|| text.concat())
 }
 
-/// Whether a condition list contains a random chance (or a block state check, which makes the
-/// drop depend on the state).
-fn has_chance(conditions: Option<&Value>) -> bool {
-    conditions.is_some_and(|c| {
-        let t = c.to_string();
-        t.contains("random_chance") || t.contains("table_bonus") || t.contains("block_state")
+/// Whether `entry` only applies with silk touch or shears.
+fn needs_special_tool(entry: &Value) -> bool {
+    conditions(entry).is_some_and(|t| {
+        t.contains("silk_touch") || t.contains("minecraft:shears") || t.contains("can_shear")
+    })
+}
+
+/// Whether a pool's or entry's conditions contain a random chance (or a block state check,
+/// which makes the drop depend on the state, or a check of the entity, like a zombie riding
+/// a horse).
+fn has_chance(v: &Value) -> bool {
+    conditions(v).is_some_and(|t| {
+        t.contains("random_chance")
+            || t.contains("table_bonus")
+            || t.contains("block_state")
+            || t.contains("entity_properties")
     })
 }
