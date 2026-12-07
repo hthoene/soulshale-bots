@@ -28,6 +28,8 @@ pub struct Entity {
     pub aggressive: bool,
     /// A creeper's fuse: 1 swelling, -1 calming down.
     pub swell: i32,
+    /// A slime's or magma cube's size, once the server sent it (0: unknown).
+    pub size: i32,
     /// The items in its main hand and offhand, once the server sent them (0: empty).
     pub hands: [Option<u16>; 2],
 }
@@ -60,11 +62,25 @@ impl Entity {
     }
 
     pub fn height(&self) -> f64 {
-        self.info().map_or(1.0, |i| f64::from(i.height))
+        self.info().map_or(1.0, |i| f64::from(i.height)) * self.scale()
     }
 
     pub fn width(&self) -> f64 {
-        self.info().map_or(0.6, |i| f64::from(i.width))
+        self.info().map_or(0.6, |i| f64::from(i.width)) * self.scale()
+    }
+
+    /// Slimes and magma cubes grow with their size (Vanilla scales their dimensions by it).
+    fn scale(&self) -> f64 {
+        if self.size > 0 {
+            f64::from(self.size)
+        } else {
+            1.0
+        }
+    }
+
+    /// Whether it splits and grows like a slime.
+    pub fn is_slime(&self) -> bool {
+        matches!(self.name(), "slime" | "magma_cube")
     }
 
     /// Centre of the bounding box.

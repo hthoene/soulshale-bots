@@ -7,6 +7,7 @@
 
 pub mod assess;
 mod disengage;
+mod flank;
 mod gear;
 mod retreat;
 pub mod tactics;
@@ -109,6 +110,8 @@ struct Seen {
     /// The target draws a bow or charges a crossbow, for this many ticks.
     aiming: Option<u64>,
     swelling: bool,
+    /// It holds an axe: its hits disable a raised shield.
+    axe: bool,
     /// The bot can walk up to it (it does not fly out of reach).
     reachable: bool,
 }
@@ -136,6 +139,8 @@ pub struct Fight {
     pillar: Option<GoTo>,
     perch: Option<BlockPos>,
     pillar_rest: u64,
+    pillar_since: u64,
+    pillar_health: f32,
     calm: u32,
     evade: Option<Retreat>,
     leave_until: u64,
@@ -170,6 +175,8 @@ impl Fight {
             pillar: None,
             perch: None,
             pillar_rest: 0,
+            pillar_since: 0,
+            pillar_health: 0.0,
             calm: 0,
             evade: None,
             leave_until: 0,
@@ -249,27 +256,25 @@ impl Fight {
                 .is_some_and(|s| !s.fluid_state().is_empty()),
             aiming: t.using_item.then(|| ctx.tick.saturating_sub(t.using_since)),
             swelling: style == Style::Creeper && t.swell > 0,
+            axe: t.hands[0].is_some_and(|i| soulbot_data::ItemId(i).info().name.ends_with("_axe")),
             reachable: assess::reachable(ctx.world, ctx.body.pos, t),
         }
     }
 
-    /// A defensive fight turns to a threat that is much closer than the target.
+    /// A defensive fight turns to the threat that matters most now: a creeper coming
+    /// close, a shooter in reach, else the nearest (see [`flank::priority`]).
     fn retarget(&mut self, ctx: &Ctx<'_>, current: Option<&Entity>) {
-        if !self.defend || !ctx.tick.is_multiple_of(10) {
+        let first = self.started == ctx.tick;
+        if !self.defend || !(first || current.is_none() || ctx.tick.is_multiple_of(5)) {
             return;
         }
-        let me = ctx.body.pos;
-        let cur = current.map_or(f64::MAX, |t| t.dist_sq(me).sqrt());
-        if let Some(e) = ctx
-            .world
-            .nearby_entities(16.0, |e| is_threat(e, ctx.world, ctx.tick))
-            .first()
-            && e.id != self.target
-            && e.dist_sq(me).sqrt() + 2.0 < cur
+        if let Some(id) = flank::best_target(ctx, self.target)
+            && id != self.target
         {
-            self.target = e.id;
+            self.target = id;
             self.last_pos = None;
             self.velocity = [0.0; 3];
+            self.walk = None;
         }
     }
 }
@@ -353,6 +358,9 @@ impl Skill for Fight {
         if let Some(mut run) = self.evade.take() {
             run.cancel(ctx);
         }
+        if self.deflect(ctx) {
+            return Status::Running;
+        }
         if seen.reach > 4.0 && ctx.tick >= self.gear_until && self.using == Using::Nothing {
             if gear::equip(ctx) {
                 self.gear_until = ctx.tick + 2;
@@ -424,13 +432,31 @@ impl Fight {
             }
             return None;
         }
+        // Only while the crowd is still a step away: pillaring under their hits fails.
+        let at_hand = !ctx
+            .world
+            .nearby_entities(2.5, |e| is_threat(e, ctx.world, ctx.tick))
+            .is_empty();
+        // Armoured behind a shield it holds its ground instead (a pillar under hits fails).
         if self.pillar.is_none()
             && (melee < 3
+                || at_hand
+                || assess::holds_ground(ctx.world)
                 || ctx.tick < self.pillar_rest
                 || util::scaffold_count(ctx.world, ctx.keep) < 2
                 || !ctx.body.on_ground
                 || ctx.body.in_water)
         {
+            return None;
+        }
+        if self.pillar.is_none() {
+            self.pillar_since = ctx.tick;
+            self.pillar_health = ctx.world.player.health;
+        } else if ctx.tick > self.pillar_since + 40 || ctx.world.player.health < self.pillar_health
+        {
+            // Two blocks take a second; knocked about longer, or hit: fight instead.
+            self.pillar = None;
+            self.pillar_rest = ctx.tick + 300;
             return None;
         }
         self.release(ctx);
@@ -452,6 +478,48 @@ impl Fight {
                 None
             }
         }
+    }
+
+    /// A ghast's fireball coming in: hit it back (a hit sends it where the bot looks, so
+    /// the bot looks through it at the ghast when it can). True while it does.
+    fn deflect(&mut self, ctx: &mut Ctx<'_>) -> bool {
+        let eye = ctx.body.eye();
+        let me = ctx.body.pos;
+        let Some(ball) = ctx
+            .world
+            .nearby_entities(6.0, |e| {
+                // Coming closer (a ball whose motion was never sent counts as coming).
+                let (dx, dz) = (me[0] - e.pos[0], me[2] - e.pos[2]);
+                e.name() == "fireball" && e.velocity[0] * dx + e.velocity[2] * dz >= 0.0
+            })
+            .first()
+            .map(|e| (*e).clone())
+        else {
+            return false;
+        };
+        let (hw, h) = (ball.width() / 2.0, ball.height());
+        let min = [ball.pos[0] - hw, ball.pos[1], ball.pos[2] - hw];
+        let max = [ball.pos[0] + hw, ball.pos[1] + h, ball.pos[2] + hw];
+        let reach = tactics::box_distance(eye, min, max);
+        if reach > REACH + 1.5 {
+            return false;
+        }
+        self.release(ctx);
+        // Through the ball at the ghast when the ray still meets the ball, else at the ball.
+        let ghast = ctx
+            .world
+            .nearby_entities(64.0, |e| e.name() == "ghast")
+            .first()
+            .map(|g| g.center());
+        let look = ghast
+            .filter(|g| tactics::ray_hits_box(eye, *g, min, max))
+            .unwrap_or_else(|| ball.center());
+        ctx.out.look_at(ctx.body, look);
+        if reach <= REACH && ctx.tick > self.released && ctx.aimed(10.0) {
+            ctx.out.act(Action::Attack(ball.id));
+            self.last_attack = ctx.tick;
+        }
+        true
     }
 
     /// The bow from a distance; true while it is in use.
@@ -582,7 +650,12 @@ impl Fight {
         } else {
             (target.id, seen.reach, seen.look)
         };
-        ctx.out.look_at(ctx.body, aim);
+        let mut look = aim;
+        if flank::stares_at_enderman(ctx, look, target.id) {
+            // An enderman stands behind the target: aim low, never into its eyes.
+            look[1] = target.pos[1] + 0.2;
+        }
+        ctx.out.look_at(ctx.body, look);
         let hittable = victim != target.id || seen.hittable;
         self.shield(ctx, seen, ready_in);
         if !self.path(ctx, seen, perched) {
@@ -676,7 +749,24 @@ impl Fight {
         if shot_coming {
             self.shield_until = ctx.tick + 6;
         }
-        let melee_danger = seen.reach < 3.6 && ready_in > 2 && seen.style != Style::Creeper;
+        // Another shooter aims while the target is not about to be hit: turn the shield to
+        // it (a shield only blocks what comes from the front).
+        if ready_in > 3
+            && let Some(from) = flank::shot_coming(ctx, self.target)
+        {
+            let me = ctx.body.pos;
+            let (fx, fz) = (from[0] - me[0], from[2] - me[2]);
+            let in_front = fx * seen.dir.0 + fz * seen.dir.1 > 0.0;
+            if in_front || seen.reach > REACH + 0.5 {
+                if !in_front {
+                    ctx.out.look_at(ctx.body, from);
+                }
+                self.shield_until = ctx.tick + 6;
+            }
+        }
+        // Not against an axe: its hit disables the shield for seconds.
+        let melee_danger =
+            seen.reach < 3.6 && ready_in > 2 && seen.style != Style::Creeper && !seen.axe;
         let hit_window = ready_in <= 1 && seen.reach <= REACH + 0.3;
         let want = !hit_window && (shot_coming || ctx.tick < self.shield_until || melee_danger);
         match (self.using, want) {
@@ -767,6 +857,23 @@ impl Fight {
             dx += -seen.dir.1 * s * side;
             dz += seen.dir.0 * s * side;
         }
+        if let Some(f) = flank::flank(ctx, self.target, seen.dir, f64::from(self.strafe)) {
+            // Other mobs close by: back away from the middle of them all, so they stay on
+            // one side; one nearly in reach first of all.
+            if f.pressed {
+                (dx, dz) = f.away;
+            } else {
+                dx += f.away.0;
+                dz += f.away.1;
+            }
+        }
+        if let Some((cx, cz)) = flank::cover(ctx, self.target, seen.style, seen.dir, seen.reach) {
+            // A shooter about: keep the melee target between it and the bot.
+            dx += cx;
+            dz += cz;
+        }
+        // Never into the reach of a mob other than the target.
+        (dx, dz) = flank::steer_clear(ctx, self.target, dx, dz);
         let dry = !ctx.body.in_water;
         let me = ctx.body.pos;
         let len = (dx * dx + dz * dz).sqrt();
@@ -775,7 +882,7 @@ impl Fight {
             let s = (dx * seen.dir.0 + dz * seen.dir.1).signum();
             let (ax, az) = (seen.dir.0 * s, seen.dir.1 * s);
             (dx, dz) = if retreat::safe_step(ctx.world, me, ax, az, dry) {
-                (ax, az)
+                flank::steer_clear(ctx, self.target, ax, az)
             } else {
                 (0.0, 0.0)
             };

@@ -50,13 +50,25 @@ pub fn style(mob: &str) -> Style {
     }
 }
 
-/// Whether running away from the mob works (it is not faster than a sprinting player and
-/// does not teleport); from the others the bot keeps fighting even when hurt.
+/// Whether running away from the mob works (it is clearly slower than a sprinting player,
+/// 5.6 blocks per second, by its `movement_speed` attribute, and does not teleport, climb
+/// or fly); from the others the bot keeps fighting even when hurt.
 pub fn can_outrun(mob: &str) -> bool {
     !matches!(
         mob,
         "enderman" | "spider" | "cave_spider" | "wolf" | "bee" | "vex" | "phantom" | "ravager"
-    )
+    ) && soulbot_data::entity_type(mob).is_none_or(|t| walk_speed(t) < 5.0)
+}
+
+/// How fast a mob of the type walks after a player, in blocks per second (see
+/// [`super::assess::approach_speed`]).
+fn walk_speed(kind: u16) -> f64 {
+    let id = soulbot_data::tables::registry::ATTRIBUTE.id("minecraft:movement_speed");
+    let s = soulbot_data::tables::entity::ENTITY_TYPES
+        .get(usize::from(kind))
+        .and_then(|i| i.attributes.iter().find(|(a, _)| Some(*a) == id))
+        .map_or(0.25, |(_, v)| *v);
+    44.0 * s * s
 }
 
 /// Damage per second of a weapon at full cooldown: (1 + attack damage) × attack speed.
@@ -156,6 +168,24 @@ pub fn box_distance(eye: [f64; 3], min: [f64; 3], max: [f64; 3]) -> f64 {
         })
         .sum::<f64>()
         .sqrt()
+}
+
+/// Whether the ray from `eye` towards `to` passes through the box `min..max` (slab test).
+pub fn ray_hits_box(eye: [f64; 3], to: [f64; 3], min: [f64; 3], max: [f64; 3]) -> bool {
+    let (mut lo, mut hi) = (0.0_f64, f64::MAX);
+    for i in 0..3 {
+        let d = to[i] - eye[i];
+        if d.abs() < 1e-9 {
+            if eye[i] < min[i] || eye[i] > max[i] {
+                return false;
+            }
+            continue;
+        }
+        let (a, b) = ((min[i] - eye[i]) / d, (max[i] - eye[i]) / d);
+        lo = lo.max(a.min(b));
+        hi = hi.min(a.max(b));
+    }
+    lo <= hi
 }
 
 /// What the bot should do with its feet in melee.

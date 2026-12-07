@@ -166,7 +166,8 @@ pub enum Event {
         living_flags: Option<u8>,
         /// `Mob.DATA_MOB_FLAGS_ID` (4: aggressive); also other entities' byte at index 15.
         mob_flags: Option<u8>,
-        /// The int at index 16: `Creeper.DATA_SWELL_DIR` for creepers.
+        /// The int at index 16: `Creeper.DATA_SWELL_DIR` for creepers, `Slime.DATA_ID_SIZE`
+        /// for slimes and magma cubes.
         int16: Option<i32>,
     },
     /// `set_equipment`: what an entity wears and holds (equipment slot ordinal, stack).
@@ -676,8 +677,26 @@ fn entity_data(r: &mut Reader<'_>) -> Result<Option<Event>> {
                     int16 = Some(v);
                 }
             }
-            12 | 14 | 19 => {
+            12 | 14 | 15 | 19 => {
                 r.varint()?;
+            }
+            // An optional living entity reference (a UUID), villager data (three ints).
+            13 => {
+                if r.u8()? != 0 {
+                    r.skip(16)?;
+                }
+            }
+            18 => {
+                for _ in 0..3 {
+                    r.varint()?;
+                }
+            }
+            // The effect particles: an empty list is read past (a server may send it with
+            // every change, and a creeper's fuse comes after it); particles stop decoding.
+            17 => {
+                if r.varint()? != 0 {
+                    break;
+                }
             }
             2 => {
                 r.varlong()?;
