@@ -210,7 +210,8 @@ impl Planner<'_, '_> {
             || self.ctx.data.recipes_for(item).next().is_none()
     }
 
-    fn mine(&mut self, item: u16, count: u32, depth: usize) -> Option<Next> {
+    /// Natural, breakable blocks that drop `item` (every time when `certain`).
+    fn sources(&self, item: u16, certain: bool) -> Vec<u16> {
         let data = self.ctx.data;
         let mut blocks: Vec<u16> = data
             .blocks_dropping(item)
@@ -221,14 +222,25 @@ impl Planner<'_, '_> {
                     && data
                         .block_drops(b)
                         .iter()
-                        .any(|d| d.item == item && d.certain)
+                        .any(|d| d.item == item && (d.certain || !certain))
             })
             .collect();
         blocks.sort_unstable();
-        if blocks.is_empty() {
-            return None;
-        }
-        let pos = self.nearest_block(|s| blocks.binary_search(&s.block().0).is_ok())?;
+        blocks
+    }
+
+    fn mine(&mut self, item: u16, count: u32, depth: usize) -> Option<Next> {
+        let data = self.ctx.data;
+        let certain = self.sources(item, true);
+        let found = |blocks: &[u16]| {
+            if blocks.is_empty() {
+                return None;
+            }
+            self.nearest_block(|s| blocks.binary_search(&s.block().0).is_ok())
+        };
+        // Without a block that always drops it, one that drops it now and then is broken
+        // until it does (gravel for flint, leaves for apples), like a player does.
+        let pos = found(&certain).or_else(|| found(&self.sources(item, false)))?;
         let state = soulbot_world::BlockView::state(self.ctx.world, pos)?;
         let tool = crate::util::best_tool(self.ctx.world, data, state);
         if !is_correct_tool(data, tool, state) {

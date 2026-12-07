@@ -387,3 +387,17 @@ fn rare_drops_are_not_hunted() {
     };
     assert_eq!(s.name(), "fight 8");
 }
+
+#[test]
+fn chance_drops_are_mined_when_nothing_drops_them_for_sure() {
+    // Flint comes from gravel only now and then: gravel is dug until it drops.
+    let mut blocks = ground(64);
+    blocks.push((BlockPos::new(3, 65, 0), "gravel"));
+    let mut w = air_world(&blocks);
+    let body = body_at(&mut w, [0.5, 65.0, 0.5]);
+    let flint = with_ctx(&w, &body, 1, &[], |ctx| next_step(ctx, item("flint"), 1));
+    let Next::Do(s) = flint else {
+        panic!("expected a step, got {flint:?}")
+    };
+    assert_eq!(s.target(), Some(BlockPos::new(3, 65, 0)));
+}
