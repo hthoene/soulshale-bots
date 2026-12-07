@@ -62,6 +62,12 @@ fn mob_dps(e: &Entity) -> f64 {
     }
 }
 
+/// How much a mob hurts for the work of killing it: its damage per second over its health.
+/// Killing the mobs with the most of it first keeps the damage taken in a fight lowest.
+pub fn danger(e: &Entity) -> f64 {
+    mob_dps(e) / mob_health(e).max(1.0)
+}
+
 /// A slime's size (the server leaves out the default, 1).
 fn size(e: &Entity) -> i32 {
     e.size.max(1)
@@ -184,26 +190,34 @@ struct Foe {
 
 /// Judges the fight around the bot.
 pub fn assess(ctx: &Ctx<'_>) -> Odds {
-    estimate(ctx, false, false)
+    estimate(ctx, false, false, None)
+}
+
+/// Judges the fight the bot would start by attacking `target` (a calm neutral mob turns on
+/// it; the threats around join in).
+pub fn against(ctx: &Ctx<'_>, target: i32) -> Odds {
+    estimate(ctx, false, false, Some(target))
 }
 
 /// Judges the fight as if the melee mobs were at the bot already (for going back into a
 /// fight it got away from: the distance won by running does not make it winnable).
 pub fn at_hand(ctx: &Ctx<'_>) -> Odds {
-    estimate(ctx, false, true)
+    estimate(ctx, false, true, None)
 }
 
 /// Judges the fight as if the melee mobs came one at a time and no shooter saw the bot (a
 /// dead end out of sight): only the damage of the one in front while the bot kills it.
 pub fn one_at_a_time(ctx: &Ctx<'_>) -> Odds {
-    estimate(ctx, true, false)
+    estimate(ctx, true, false, None)
 }
 
-fn estimate(ctx: &Ctx<'_>, single_file: bool, here: bool) -> Odds {
+fn estimate(ctx: &Ctx<'_>, single_file: bool, here: bool, extra: Option<i32>) -> Odds {
     let w = ctx.world;
     let me = ctx.body.pos;
     let mobs = w.nearby_entities(16.0, |e| {
-        is_threat(e, w, ctx.tick) || (e.name() == "creeper" && e.dist_sq(me) < 100.0)
+        is_threat(e, w, ctx.tick)
+            || (e.name() == "creeper" && e.dist_sq(me) < 100.0)
+            || Some(e.id) == extra
     });
     let mut odds = Odds {
         threats: mobs.len(),
@@ -216,7 +230,11 @@ fn estimate(ctx: &Ctx<'_>, single_file: bool, here: bool) -> Odds {
     }
     let weapon = gear::best_weapon(w).unwrap_or(0);
     // Hits at full cooldown, some of them critical.
-    let mut my_dps = tactics::dps(util::attack_damage(weapon), util::attack_interval(weapon)) * 1.2;
+    let mut my_dps = tactics::dps(util::attack_damage(weapon), util::attack_interval(weapon));
+    if util::attack_interval(weapon) >= tactics::HURT_COOLDOWN {
+        // Some hits critical (the hand does not jump for them).
+        my_dps *= 1.2;
+    }
     let (arm, tough) = armor(w);
     let shield = gear::has_shield(w);
     let scaffold = util::scaffold_count(w, ctx.keep);

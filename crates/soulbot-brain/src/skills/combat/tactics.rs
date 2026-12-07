@@ -71,15 +71,20 @@ fn walk_speed(kind: u16) -> f64 {
     44.0 * s * s
 }
 
-/// Damage per second of a weapon at full cooldown: (1 + attack damage) × attack speed.
+/// Ticks a mob takes only the part of a new hit above the last one (Vanilla's
+/// invulnerable time after a hurt): hitting the same mob faster deals nothing more.
+pub const HURT_COOLDOWN: u64 = 10;
+
+/// Damage per second of a weapon at full cooldown: (1 + attack damage) × attack speed, at
+/// most one hit per [`HURT_COOLDOWN`] (the bare hand deals 2 per second, not 4).
 pub fn dps(damage_bonus: f64, ticks_between: u64) -> f64 {
     #[allow(clippy::cast_precision_loss, reason = "attack intervals are small")]
-    let speed = 20.0 / ticks_between.max(1) as f64;
+    let speed = 20.0 / ticks_between.max(HURT_COOLDOWN) as f64;
     (1.0 + damage_bonus) * speed
 }
 
 /// The best weapon of `(item, damage bonus, ticks between attacks)`, ties to the lower id;
-/// `None` when the bare hand (4 per second) is better.
+/// `None` when the bare hand (2 per second) is as good.
 pub fn best_weapon(items: &[(u16, f64, u64)]) -> Option<u16> {
     let mut best: Option<(f64, u16)> = None;
     for &(item, dmg, ticks) in items {

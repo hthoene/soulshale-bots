@@ -10,7 +10,7 @@ use soulbot_net::BlockPos;
 use crate::skills::assess::{approach_speed, assess, holds_ground};
 use crate::skills::{
     CollectDrops, Disengage, Eat, Fight, GoTo, PlaceNearby, Respawn, Retreat, SealWater, Shelter,
-    Sleep, is_threat, leak, tactics,
+    Sleep, WayOut, is_threat, leak, tactics,
 };
 use crate::{Ctx, Skill, Status};
 
@@ -430,16 +430,6 @@ impl Reflexes {
         let fighting = current == Some(Kind::Fight);
         let fleeing = current == Some(Kind::Flee);
         let busy = fighting || fleeing;
-        // Melee mobs are met within 6 blocks, shooters and potion throwers within 16 (they
-        // keep their distance).
-        let engage = |e: &Entity| {
-            let d2 = e.dist_sq(me);
-            let far = matches!(
-                tactics::style(e.name()),
-                tactics::Style::Ranged | tactics::Style::Rush
-            );
-            busy || d2 <= 36.0 || (far && d2 <= 256.0)
-        };
         // A shelter or a retreat ends itself (when the danger is gone, or the fight can be
         // won again).
         if current == Some(Kind::Shelter) {
@@ -449,42 +439,58 @@ impl Reflexes {
             return Some(Want::Retreat(0));
         }
         // The odds are judged every few ticks (finding a way out looks at the ground around).
-        let judge = (ok(Kind::Retreat) || ok(Kind::Shelter)) && t.is_multiple_of(5);
-        let shelter = |ratio: f64| {
-            ok(Kind::Shelter)
-                && ratio >= HOPELESS
-                && !(ok(Kind::Retreat) && Disengage::possible(ctx))
-                && Shelter::in_time(ctx)
-                && Shelter::possible(ctx)
-        };
-        // Hopeless odds against mobs still on their way: dig in before they arrive (unless
-        // there is somewhere to get away to).
-        if judge
-            && !w.nearby_entities(16.0, |e| is_threat(e, w, t)).is_empty()
-            && shelter(assess(ctx).ratio)
+        let judged = ((ok(Kind::Retreat) || ok(Kind::Shelter))
+            && t.is_multiple_of(5)
+            && !w.nearby_entities(16.0, |e| is_threat(e, w, t)).is_empty())
+        .then(|| {
+            let way = if ok(Kind::Retreat) {
+                Disengage::way_out(ctx)
+            } else {
+                None
+            };
+            (assess(ctx), way)
+        });
+        // Digging in against a fight that is clearly lost, also against mobs still on their
+        // way, and only when the hole is closed before a melee mob gets to the bot. It beats
+        // running (mobs that keep following catch up at the first wall or obstacle, and more
+        // come at night); hiding in cover or a dead end comes first.
+        if let Some((odds, way)) = &judged
+            && ok(Kind::Shelter)
+            && odds.ratio >= HOPELESS
+            && *way != Some(WayOut::Hide)
+            && Shelter::in_time(ctx)
+            && Shelter::possible(ctx)
         {
             return Some(Want::Shelter);
         }
+        // Melee mobs are met within 6 blocks, shooters and potion throwers within 16 (they
+        // keep their distance). Against melee mobs it would lose to on the ground, with
+        // blocks to pillar up, the fight starts at once: the pillar must stand before they
+        // arrive.
+        let early = judged.as_ref().is_some_and(|(o, _)| o.ratio >= 1.0)
+            && crate::util::scaffold_count(w, ctx.keep) >= 2;
+        let engage = |e: &Entity| {
+            let d2 = e.dist_sq(me);
+            let far = matches!(
+                tactics::style(e.name()),
+                tactics::Style::Ranged | tactics::Style::Rush
+            );
+            busy || early || d2 <= 36.0 || (far && d2 <= 256.0)
+        };
         let (id, outrun) = w
             .nearby_entities(16.0, |e| {
                 (is_threat(e, w, t) || (e.name() == "creeper" && fight_creeper(e))) && engage(e)
             })
             .first()
             .map(|e| (e.id, tactics::can_outrun(e.name())))?;
-        if judge {
-            let odds = assess(ctx);
+        if let Some((odds, way)) = &judged {
             // Hysteresis: a running fight goes on a little longer than one starts.
             let limit = if fighting { 1.3 } else { 1.0 };
             let losing = self.health_lost(health) >= 6.0 && odds.ratio >= 0.5;
             // Getting away only where there is somewhere to go (cover, a real dead end, open
             // ground); turning the back on mobs in a closed place only gives them free hits.
-            if (odds.ratio >= limit || losing) && ok(Kind::Retreat) && Disengage::possible(ctx) {
+            if (odds.ratio >= limit || losing) && way.is_some() {
                 return Some(Want::Retreat(id));
-            }
-            // Digging in, the last resort, only against a fight that is clearly lost and only
-            // when the hole is closed before a melee mob gets to the bot.
-            if shelter(odds.ratio) {
-                return Some(Want::Shelter);
             }
         }
         // A lull in the fight (no melee mob close): eat, so natural regeneration goes on
