@@ -79,6 +79,24 @@ pub fn path_options(world: &World, keep: &[u16], dig: bool, place: bool) -> Opti
     }
 }
 
+/// The nearest of the blocks matching `pred` within `radius`, without the ones the bot
+/// failed to get to lately ([`Ctx::avoid`]).
+pub fn nearest_block(
+    ctx: &Ctx<'_>,
+    radius: i32,
+    pred: impl Fn(BlockState) -> bool,
+) -> Option<BlockPos> {
+    let avoided = |p: &BlockPos| {
+        ctx.avoid
+            .iter()
+            .any(|(q, until)| q == p && ctx.tick < *until)
+    };
+    ctx.world
+        .find_blocks(ctx.world.feet(), radius, 1 + ctx.avoid.len(), pred)
+        .into_iter()
+        .find(|p| !avoided(p))
+}
+
 /// Centre of a block.
 pub fn center(pos: BlockPos) -> [f64; 3] {
     [

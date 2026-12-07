@@ -3,6 +3,7 @@
 use soulbot_path::Goal as PathGoal;
 use soulbot_world::{BlockView, Entity};
 
+use std::cell::Cell;
 use std::collections::VecDeque;
 
 use soulbot_net::BlockPos;
@@ -202,6 +203,8 @@ pub enum Want {
     Surface,
     AvoidCreeper(i32),
     Shelter,
+    /// Shut in already: close the gaps and wait there.
+    Hold,
     Flee(i32),
     Retreat(i32),
     Fight(i32),
@@ -219,7 +222,7 @@ impl Want {
             Want::Seal(_) => Kind::Seal,
             Want::Surface => Kind::Surface,
             Want::AvoidCreeper(_) => Kind::AvoidCreeper,
-            Want::Shelter => Kind::Shelter,
+            Want::Shelter | Want::Hold => Kind::Shelter,
             Want::Flee(_) => Kind::Flee,
             Want::Retreat(_) => Kind::Retreat,
             Want::Fight(_) => Kind::Fight,
@@ -264,6 +267,7 @@ impl Want {
             Want::Surface => format!("head under water at {feet}"),
             Want::AvoidCreeper(id) => format!("creeper: {}", mob(id)),
             Want::Shelter => format!("losing a fight (health {health:.0}), digging in"),
+            Want::Hold => format!("shut in at {feet} (health {health:.0}): sealing it, waiting"),
             Want::Flee(id) => format!("health {health:.0}, fleeing {}", mob(id)),
             Want::Retreat(id) => format!("health {health:.0}, odds bad against {}", mob(id)),
             Want::Fight(id) => format!("threat: {}", mob(id)),
@@ -282,6 +286,7 @@ impl Want {
             Want::Surface => Box::new(Surface),
             Want::AvoidCreeper(id) => Box::new(Retreat::new(id, 8.0)),
             Want::Shelter => Box::new(Shelter::new()),
+            Want::Hold => Box::new(Shelter::hold()),
             Want::Flee(id) => Box::new(Retreat::new(id, 16.0)),
             Want::Retreat(id) => Box::new(Disengage::new(id)),
             Want::Fight(id) => Box::new(Fight::defend(id)),
@@ -300,6 +305,8 @@ pub struct Reflexes {
     cooldown_until: [u64; KINDS],
     /// Health every ten ticks over the last five seconds.
     health_log: VecDeque<(u64, f32)>,
+    /// The last check whether the bot is shut in: tick, where it stood, the answer.
+    shut_in: Cell<(u64, BlockPos, bool)>,
 }
 
 fn index(k: Kind) -> usize {
@@ -340,6 +347,20 @@ impl Reflexes {
                 .cooldown_until
                 .get(index(kind))
                 .is_none_or(|&c| tick >= c)
+    }
+
+    /// Whether the bot is shut in where it stands: walking alone gets it nowhere (a hole, a
+    /// closed cave), so mobs cannot get in and running away is pointless. Checked again when
+    /// it moves, and every second.
+    fn shut_in(&self, ctx: &Ctx<'_>) -> bool {
+        let at = crate::util::standing_block(ctx);
+        let (tick, pos, answer) = self.shut_in.get();
+        if tick != 0 && pos == at && ctx.tick < tick + 20 {
+            return answer;
+        }
+        let answer = soulbot_path::enclosed(ctx.world, ctx.data, at);
+        self.shut_in.set((ctx.tick.max(1), at, answer));
+        answer
     }
 
     /// The most urgent reflex that wants to run (`current` keeps running when still wanted).
@@ -450,6 +471,16 @@ impl Reflexes {
             };
             (assess(ctx), way)
         });
+        // Shut in already while weak or against a fight that is lost: close the gaps and wait
+        // there (running in a closed space only fails, and fighting through a gap at low
+        // health trades hits the bot cannot afford).
+        if let Some((odds, _)) = &judged
+            && ok(Kind::Shelter)
+            && (health <= 8.0 || odds.ratio >= HOPELESS)
+            && self.shut_in(ctx)
+        {
+            return Some(Want::Hold);
+        }
         // Digging in against a fight that is clearly lost, also against mobs still on their
         // way, and only when the hole is closed before a melee mob gets to the bot. It beats
         // running (mobs that keep following catch up at the first wall or obstacle, and more
@@ -475,7 +506,11 @@ impl Reflexes {
                 tactics::style(e.name()),
                 tactics::Style::Ranged | tactics::Style::Rush
             );
-            busy || early || d2 <= 36.0 || (far && d2 <= 256.0)
+            if d2 <= 9.0 {
+                return true;
+            }
+            // Shut in, only what is at the bot is fought: the rest cannot get in.
+            !self.shut_in(ctx) && (busy || early || d2 <= 36.0 || (far && d2 <= 256.0))
         };
         let (id, outrun) = w
             .nearby_entities(16.0, |e| {
@@ -515,6 +550,7 @@ impl Reflexes {
             && outrun
             && !holds_ground(w)
             && ok(Kind::Flee)
+            && !self.shut_in(ctx)
         {
             return Some(Want::Flee(id));
         }

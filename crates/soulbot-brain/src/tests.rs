@@ -2,14 +2,15 @@ use std::sync::Arc;
 
 use serde_json::json;
 use soulbot_data::GameData;
-use soulbot_net::{ItemStack, Session};
+use soulbot_net::{BlockPos, Event, ItemStack, Session};
 use soulbot_physics::Body;
 use soulbot_trace::Rng;
 use soulbot_world::{SectionPool, World, slot};
 
 use crate::goals::parse_spec;
 use crate::planner::{Next, next_step};
-use crate::{Ctx, GoalRegistry, Output};
+use crate::skills::{Digger, Explore};
+use crate::{Ctx, GoalRegistry, Output, Skill, Status};
 
 fn item(name: &str) -> u16 {
     soulbot_data::item(name).unwrap()
@@ -38,6 +39,7 @@ fn plan(world: &World, want: &str, count: u32) -> Next {
         tick: 1,
         out: &mut out,
         keep: &[],
+        avoid: &[],
         head: None,
     };
     next_step(&ctx, item(want), count)
@@ -160,4 +162,175 @@ fn looking_straight_down_keeps_the_yaw() {
     assert!(pitch > 80.0, "{pitch}");
     out.look_at(&body, [eye[0] + 3.0, eye[1], eye[2]]);
     assert!((out.look.unwrap().0 + 90.0).abs() < 1e-3);
+}
+
+/// An empty (air) world around the origin: chunks -2..=2, with `blocks` set.
+fn air_world(blocks: &[(BlockPos, &str)]) -> World {
+    let mut w = world_with(&[]);
+    // Per section: block count, fluid count, single-value blocks (air), single-value biomes.
+    let sections = [0u8, 0, 0, 0, 0, 0, 0, 0].repeat(24);
+    for x in -2..=2 {
+        for z in -2..=2 {
+            w.apply(&Event::Chunk {
+                x,
+                z,
+                sections: sections.clone(),
+            });
+        }
+    }
+    for (p, name) in blocks {
+        let b = soulbot_data::block(name).unwrap();
+        w.set_block(*p, soulbot_data::BlockId(b).default_state().0);
+    }
+    w
+}
+
+/// Stone from y=60 up to `top` in a 16x16 square around the origin.
+fn ground(top: i32) -> Vec<(BlockPos, &'static str)> {
+    let mut v = Vec::new();
+    for x in -8..8 {
+        for z in -8..8 {
+            for y in 60..=top {
+                v.push((BlockPos::new(x, y, z), "stone"));
+            }
+        }
+    }
+    v
+}
+
+fn with_ctx<R>(
+    world: &World,
+    body: &Body,
+    tick: u64,
+    avoid: &[(BlockPos, u64)],
+    f: impl FnOnce(&mut Ctx<'_>) -> R,
+) -> R {
+    let mut rng = Rng::new(1);
+    let mut out = Output::default();
+    let data = Arc::clone(&world.data);
+    let mut ctx = Ctx {
+        world,
+        body,
+        data: &data,
+        rng: &mut rng,
+        tick,
+        out: &mut out,
+        keep: &[],
+        avoid,
+        head: None,
+    };
+    f(&mut ctx)
+}
+
+fn body_at(world: &mut World, pos: [f64; 3]) -> Body {
+    world.player.pos = pos;
+    Body {
+        pos,
+        on_ground: true,
+        ..Body::default()
+    }
+}
+
+#[test]
+fn grass_hiding_a_block_is_dug_not_skipped() {
+    // Grass has no collision but stops the view ray: it must really be dug, else the bot
+    // "clears" it every tick forever.
+    let mut blocks = ground(64);
+    blocks.push((BlockPos::new(0, 65, 2), "short_grass"));
+    let mut w = air_world(&blocks);
+    let body = body_at(&mut w, [0.5, 65.0, 0.5]);
+    let mut d = Digger::new(BlockPos::new(0, 65, 2));
+    let status = with_ctx(&w, &body, 1, &[], |ctx| d.tick(ctx));
+    assert_eq!(status, Status::Running);
+}
+
+#[test]
+fn planner_leaves_a_block_it_failed_to_reach() {
+    let mut blocks = ground(64);
+    blocks.retain(|(p, _)| p.y < 64 || p.x.abs() > 4 || p.z.abs() > 4);
+    let mut w = air_world(&blocks);
+    w.inventory
+        .set(slot::HOTBAR, ItemStack::new(item("wooden_pickaxe"), 1));
+    let body = body_at(&mut w, [0.5, 64.0, 0.5]);
+    let first = with_ctx(&w, &body, 1, &[], |ctx| {
+        next_step(ctx, item("cobblestone"), 1)
+    });
+    let Next::Do(s) = first else {
+        panic!("expected a step, got {first:?}")
+    };
+    let skipped = s.target().expect("mining a block");
+    let avoid = [(skipped, 100)];
+    let next = with_ctx(&w, &body, 1, &avoid, |ctx| {
+        next_step(ctx, item("cobblestone"), 1)
+    });
+    let Next::Do(s) = next else {
+        panic!("expected a step, got {next:?}")
+    };
+    let other = s.target().expect("mining a block");
+    assert_ne!(other, skipped);
+    // Once the time is up, the nearest block is fine again.
+    let later = with_ctx(&w, &body, 200, &avoid, |ctx| {
+        next_step(ctx, item("cobblestone"), 1)
+    });
+    let Next::Do(s) = later else {
+        panic!("expected a step, got {later:?}")
+    };
+    assert_eq!(s.target(), Some(skipped));
+}
+
+#[test]
+fn a_short_explore_leg_walks_off() {
+    let mut w = air_world(&ground(64));
+    let body = body_at(&mut w, [0.5, 65.0, 0.5]);
+    let data = Arc::clone(&w.data);
+    // Every direction: the leg's goal is never where the bot already stands.
+    for seed in 0..32 {
+        let mut rng = Rng::new(seed);
+        let mut out = Output::default();
+        let mut ctx = Ctx {
+            world: &w,
+            body: &body,
+            data: &data,
+            rng: &mut rng,
+            tick: 1,
+            out: &mut out,
+            keep: &[],
+            avoid: &[],
+            head: None,
+        };
+        let mut e = Explore::surface(8, 1);
+        for t in 1..6 {
+            ctx.tick = t;
+            let status = e.tick(&mut ctx);
+            assert_eq!(
+                status,
+                Status::Running,
+                "seed {seed}: ended at tick {t} unmoved"
+            );
+        }
+    }
+}
+
+#[test]
+fn shut_in_weak_bot_holds_instead_of_fleeing() {
+    // A two-deep hole in the ground, a zombie up on the surface.
+    let mut blocks = ground(66);
+    blocks.retain(|(p, _)| !(p.x == 0 && p.z == 0 && p.y >= 65));
+    let mut w = air_world(&blocks);
+    w.player.health = 3.0;
+    w.player.food = 20;
+    w.inventory
+        .set(slot::HOTBAR, ItemStack::new(item("cobblestone"), 16));
+    w.apply(&Event::AddEntity {
+        id: 7,
+        uuid: 7,
+        kind: soulbot_data::entity_type("zombie").unwrap(),
+        pos: [6.5, 67.0, 0.5],
+        data: 0,
+    });
+    let body = body_at(&mut w, [0.5, 65.0, 0.5]);
+    let want = with_ctx(&w, &body, 100, &[], |ctx| {
+        crate::reflex::Reflexes::default().wanted(ctx, None)
+    });
+    assert!(matches!(want, Some(crate::reflex::Want::Hold)), "{want:?}");
 }

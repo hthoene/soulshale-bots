@@ -4,7 +4,7 @@
 use soulbot_data::{destroy_progress_per_tick, is_correct_tool};
 use soulbot_net::out::DigAction;
 use soulbot_net::{BlockPos, Face};
-use soulbot_path::{Goal as PathGoal, passable};
+use soulbot_path::Goal as PathGoal;
 use soulbot_world::BlockView;
 use soulbot_world::sight::{self, Hit};
 
@@ -127,7 +127,9 @@ impl Digger {
         let Some(state) = ctx.world.state(self.pos) else {
             return Status::Failed("block not loaded".to_owned());
         };
-        if passable(state) && state.fluid_state().is_empty() {
+        // Gone once nothing is left that the view ray hits: grass and flowers have no
+        // collision but still hide what is behind them, so they are dug too.
+        if state.outline_shape().is_empty() && state.fluid_state().is_empty() {
             return Status::Done;
         }
         if let Some(at) = self.finished_at {
@@ -322,6 +324,10 @@ impl Skill for MineBlock {
             },
             MinePhase::Collect(c) => c.tick(ctx),
         }
+    }
+
+    fn target(&self) -> Option<BlockPos> {
+        Some(self.pos)
     }
 
     /// Digging, and collecting what it dropped right after.

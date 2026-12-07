@@ -66,6 +66,7 @@ fn spare(world: &World, state: BlockState, need: u32) -> Option<Next> {
         tick: 1,
         out: &mut out,
         keep: &[],
+        avoid: &[],
         head: None,
     };
     spare_first(&ctx, state, need)
