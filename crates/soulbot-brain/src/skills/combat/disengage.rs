@@ -73,13 +73,28 @@ impl Disengage {
         plan(ctx, threats, &self.tried)
     }
 
-    /// Whether the bot has somewhere to get away to from the threats around it.
-    pub fn possible(ctx: &Ctx<'_>) -> bool {
+    /// How the bot could get away from the threats around it, if at all.
+    pub fn way_out(ctx: &Ctx<'_>) -> Option<WayOut> {
         let threats = ctx
             .world
             .nearby_entities(16.0, |e| is_threat(e, ctx.world, ctx.tick));
-        !threats.is_empty() && plan(ctx, &threats, &[]).is_ok()
+        if threats.is_empty() {
+            return None;
+        }
+        match plan(ctx, &threats, &[]).ok()? {
+            Mode::Cover(_) | Mode::Choke(_) => Some(WayOut::Hide),
+            Mode::Run => Some(WayOut::Run),
+        }
     }
+}
+
+/// How a bot gets away from a fight.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WayOut {
+    /// Cover from shooters, or a dead end where one melee mob reaches at a time.
+    Hide,
+    /// Only running.
+    Run,
 }
 
 fn plan(ctx: &Ctx<'_>, threats: &[&Entity], tried: &[BlockPos]) -> Result<Mode, String> {
@@ -601,9 +616,10 @@ impl Skill for Shelter {
                 Status::Failed(e) => return Status::Failed(e),
             }
         }
-        // Waiting: eat to keep healing, until nothing threatens within 12 blocks for a while
-        // (when still weak: nothing within 32, mobs that only wandered off come back), or day
-        // comes.
+        // Waiting: eat to keep healing, until nothing threatens within 24 blocks for a while
+        // (climbing out takes seconds, and a mob that arrives meanwhile finds the bot half out
+        // of the hole; when still weak: nothing within 32, mobs that only wandered off come
+        // back), or day comes.
         let p = &ctx.world.player;
         let hungry = p.food <= 14 || (p.health < 20.0 && p.food < 20);
         let can_eat = ctx.tick >= self.eat_after && util::food_to_eat(ctx.world).is_some();
@@ -618,7 +634,7 @@ impl Skill for Shelter {
         }
         let threats = ctx
             .world
-            .nearby_entities(12.0, |e| is_threat(e, ctx.world, ctx.tick))
+            .nearby_entities(24.0, |e| is_threat(e, ctx.world, ctx.tick))
             .len();
         self.quiet = if threats == 0 { self.quiet + 1 } else { 0 };
         let day = !ctx.world.is_night() && threats == 0;

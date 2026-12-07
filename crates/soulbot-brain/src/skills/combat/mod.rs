@@ -17,7 +17,7 @@ use soulbot_net::out::Hand;
 use soulbot_path::Goal as PathGoal;
 use soulbot_world::{BlockView, Entity, World, sight};
 
-pub use disengage::{Disengage, Shelter};
+pub use disengage::{Disengage, Shelter, WayOut};
 pub use gear::equip;
 pub use retreat::Retreat;
 use tactics::{REACH, Spacing, Style};
@@ -63,6 +63,11 @@ fn hostile_on_sight(e: &Entity) -> bool {
                 | "spider"
                 | "cave_spider"
         )
+}
+
+/// A monster, or a neutral mob that fights back once attacked.
+pub fn fights_back(e: &Entity) -> bool {
+    e.is_hostile() || NEUTRAL.contains(&e.name())
 }
 
 /// A mob the bot should defend itself against: a monster that attacks on sight, a neutral
@@ -141,6 +146,10 @@ pub struct Fight {
     pillar_rest: u64,
     pillar_since: u64,
     pillar_health: f32,
+    pillar_height: i32,
+    /// The fight odds on the ground (judged every few ticks) and when.
+    ground_odds: f64,
+    odds_at: u64,
     calm: u32,
     evade: Option<Retreat>,
     leave_until: u64,
@@ -177,6 +186,9 @@ impl Fight {
             pillar_rest: 0,
             pillar_since: 0,
             pillar_health: 0.0,
+            pillar_height: 2,
+            ground_odds: 0.0,
+            odds_at: 0,
             calm: 0,
             evade: None,
             leave_until: 0,
@@ -294,6 +306,31 @@ fn on_pillar(ctx: &Ctx<'_>) -> bool {
             .all(|&(x, z)| !solid(below.offset(x, 0, z)) && !solid(below.offset(x, -1, z)))
 }
 
+/// How high a pillar lifts the bot out of reach of the melee threats around (a mob's attack
+/// box grows only sideways, so it hits a player whose feet are below the top of its
+/// hitbox): 2 blocks against zombies, 3 against wither skeletons. `None` when a pillar does
+/// not help: a mob climbs (spiders), teleports or is too tall.
+fn pillar_height(ctx: &Ctx<'_>) -> Option<i32> {
+    let me = ctx.body.pos;
+    let mut top = 0.0_f64;
+    for e in ctx
+        .world
+        .nearby_entities(16.0, |e| is_threat(e, ctx.world, ctx.tick))
+    {
+        if matches!(e.name(), "spider" | "cave_spider")
+            || tactics::style(e.name()) == Style::Enderman
+        {
+            return None;
+        }
+        if tactics::style(e.name()) == Style::Melee && (e.pos[1] - me[1]).abs() < 2.5 {
+            top = top.max(e.height());
+        }
+    }
+    #[allow(clippy::cast_possible_truncation, reason = "mob heights are small")]
+    let h = top.floor() as i32 + 1;
+    (top > 0.0 && h <= 3).then_some(h)
+}
+
 /// Whether nothing solid is between `from` and `to` (half-block steps).
 fn line_clear(world: &World, from: [f64; 3], to: [f64; 3]) -> bool {
     let d = [to[0] - from[0], to[1] - from[1], to[2] - from[2]];
@@ -388,8 +425,8 @@ impl Skill for Fight {
 }
 
 impl Fight {
-    /// Against three or more melee mobs: pillar up two blocks (zombies cannot reach up
-    /// there) and hit down; step off once the crowd is gone.
+    /// Against three or more melee mobs, or melee mobs it cannot beat on the ground: pillar
+    /// up out of their reach and hit down; step off once they are gone.
     fn crowd(&mut self, ctx: &mut Ctx<'_>, seen: &Seen) -> Option<Status> {
         let me = ctx.body.pos;
         let melee = ctx
@@ -437,30 +474,36 @@ impl Fight {
             .world
             .nearby_entities(2.5, |e| is_threat(e, ctx.world, ctx.tick))
             .is_empty();
-        // Armoured behind a shield it holds its ground instead (a pillar under hits fails).
-        if self.pillar.is_none()
-            && (melee < 3
-                || at_hand
-                || assess::holds_ground(ctx.world)
-                || ctx.tick < self.pillar_rest
-                || util::scaffold_count(ctx.world, ctx.keep) < 2
-                || !ctx.body.on_ground
-                || ctx.body.in_water)
-        {
-            return None;
-        }
         if self.pillar.is_none() {
+            let height = pillar_height(ctx);
+            if at_hand
+                || ctx.tick < self.pillar_rest
+                || !ctx.body.on_ground
+                || ctx.body.in_water
+                || height
+                    .is_none_or(|h| util::scaffold_count(ctx.world, ctx.keep) < h.unsigned_abs())
+            {
+                return None;
+            }
+            // Against three or more (armoured behind a shield it holds its ground instead), or
+            // against melee mobs it loses to on the ground (a piglin brute, a vindicator).
+            let crowd = melee >= 3 && !assess::holds_ground(ctx.world);
+            if !crowd && !self.losing_on_ground(ctx) {
+                return None;
+            }
             self.pillar_since = ctx.tick;
             self.pillar_health = ctx.world.player.health;
-        } else if ctx.tick > self.pillar_since + 40 || ctx.world.player.health < self.pillar_health
+            self.pillar_height = height.unwrap_or(2);
+        } else if ctx.tick > self.pillar_since + 20 * u64::from(self.pillar_height.unsigned_abs())
+            || ctx.world.player.health < self.pillar_health
         {
-            // Two blocks take a second; knocked about longer, or hit: fight instead.
+            // A block takes half a second; knocked about longer, or hit: fight instead.
             self.pillar = None;
             self.pillar_rest = ctx.tick + 300;
             return None;
         }
         self.release(ctx);
-        let top = util::standing_block(ctx).offset(0, 2, 0);
+        let top = util::standing_block(ctx).offset(0, self.pillar_height, 0);
         let p = self
             .pillar
             .get_or_insert_with(|| GoTo::new(PathGoal::Block(top), "pillar up").no_dig());
@@ -478,6 +521,24 @@ impl Fight {
                 None
             }
         }
+    }
+
+    /// Whether the fight on the ground is lost by the estimate, with no shooter or creeper
+    /// about (a pillar is no place to dodge arrows or a blast).
+    fn losing_on_ground(&mut self, ctx: &Ctx<'_>) -> bool {
+        if ctx.tick >= self.odds_at {
+            self.odds_at = ctx.tick + 5;
+            let odds = assess::assess(ctx);
+            let open = ctx
+                .world
+                .nearby_entities(16.0, |e| {
+                    is_threat(e, ctx.world, ctx.tick) || e.name() == "creeper"
+                })
+                .iter()
+                .any(|e| !matches!(tactics::style(e.name()), Style::Melee));
+            self.ground_odds = if open { 0.0 } else { odds.ratio };
+        }
+        self.ground_odds >= 1.0
     }
 
     /// A ghast's fireball coming in: hit it back (a hit sends it where the bot looks, so
@@ -532,7 +593,8 @@ impl Fight {
             Style::Ranged => 12.0,
             Style::Creeper => 5.0,
             Style::Enderman | Style::Rush => f64::MAX,
-            Style::Melee => 7.0,
+            // Far enough that it cannot arrive while the bow is drawn (a second).
+            Style::Melee => (2.5 + assess::approach_speed(target) * 1.5).max(7.0),
         };
         let drawing = match self.using {
             Using::Bow(since) => Some(since),
@@ -640,7 +702,9 @@ impl Fight {
             return Status::Running;
         }
         let held = ctx.world.inventory.main_hand().item;
-        let ready_at = self.last_attack.max(self.switched) + util::attack_interval(held);
+        // Faster than the mob's hurt cooldown, a hit does nothing: the hand waits for it too.
+        let ready_at = self.last_attack.max(self.switched)
+            + util::attack_interval(held).max(tactics::HURT_COOLDOWN);
         let ready_in = ready_at.saturating_sub(ctx.tick);
         let perched = self.perch.is_some() || self.hold;
         // Who to hit: the target, or from a pillar whatever is in reach.
@@ -905,6 +969,10 @@ impl Fight {
         let yaw = ctx.out.look.map_or(ctx.body.yaw, |l| l.0);
         let (fwd, strafe) = tactics::keys_towards(yaw, dx, dz);
         let first_hit = self.hits == 0;
+        // A fast item (the hand) neither crits nor hurts much: every hit a sprint hit, whose
+        // knockback keeps a melee mob out of its own reach.
+        let knock = seen.style == Style::Melee
+            && util::attack_interval(ctx.world.inventory.main_hand().item) < tactics::HURT_COOLDOWN;
         let c = &mut ctx.out.controls;
         c.forward = fwd;
         c.strafe = strafe;
@@ -912,6 +980,7 @@ impl Fight {
         // a critical hit needs the sprint off.
         let sprint_in = spacing == Spacing::Close
             && (first_hit
+                || knock
                 || matches!(seen.style, Style::Creeper | Style::Rush)
                 || approach_shooter);
         c.sprint = sprint_in && !blocking && fwd > 0.0 && ctx.world.player.food > 6;

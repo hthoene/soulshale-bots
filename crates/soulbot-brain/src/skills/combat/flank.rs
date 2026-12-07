@@ -47,8 +47,8 @@ fn horizontal(me: [f64; 3], p: [f64; 3]) -> (f64, f64, f64) {
 
 /// Which threat to fight now: lower first. A creeper that comes close before anything
 /// else (it blows up the whole fight), then shooters in reach on foot, then the nearest;
-/// a hurt mob a little earlier; the current target keeps a small lead so the bot does not
-/// turn back and forth.
+/// the most dangerous (most damage for its health) and a hurt mob a little earlier; the
+/// current target keeps a small lead so the bot does not turn back and forth.
 pub fn priority(ctx: &Ctx<'_>, e: &Entity, current: i32) -> f64 {
     let me = ctx.body.pos;
     let d = e.dist_sq(me).sqrt();
@@ -62,6 +62,7 @@ pub fn priority(ctx: &Ctx<'_>, e: &Entity, current: i32) -> f64 {
     if !reachable {
         score += 8.0;
     }
+    score -= (10.0 * super::assess::danger(e)).clamp(0.0, 4.0);
     if let (Some(h), Some(max)) = (e.health, super::assess::max_health(e))
         && max > 0.0
     {

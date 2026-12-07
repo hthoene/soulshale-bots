@@ -67,7 +67,7 @@ spawn (`--reflexes`, `reflexes` of `spawn_bot`) and while the bot runs (`set_ref
 | `seal` | Water pours into its tunnel or cave: places its cheapest spare block into the source (or the hole it pours through) instead of working on against the current. Not in open water. |
 | `air` | Swims up for air. |
 | `creeper` | Runs from hissing creepers (and from any creeper when it will not fight it). |
-| `shelter` | Last resort when a fight is clearly lost and there is nowhere to get away to: only when the hole is closed before the nearest melee mob gets there, digs three blocks down, closes the hole above with its cheapest block, eats while it waits and climbs out when the danger is gone (still weak: nothing within 32 blocks) or day comes. Never just because it is night. |
+| `shelter` | When a fight is clearly lost and there is no cover or dead end to hide in (also rather than running: mobs that keep following catch up at the first wall): only when the hole is closed before the nearest melee mob gets there, digs three blocks down, closes the hole above with its cheapest block, eats while it waits and climbs out when nothing threatens within 24 blocks for five seconds (still weak: nothing within 32) or day comes. Never just because it is night. |
 | `flee` | Runs from mobs it can outrun when low on health, until healed; fights back when cornered. |
 | `retreat` | Gets out of a fight it judges it cannot win, only where there is somewhere to go: cover when only shooters are around, a narrow dead end where one mob reaches at a time, or open ground far enough to get out of the mobs' follow range (not when armoured with a shield); back to fighting or work once the fight can be won with the mobs right at it (healed, fewer mobs) or the mobs are gone. |
 | `fight` | Fights hostile mobs, angry neutral ones and whatever hurt it (see [Combat](#combat)). |
@@ -238,7 +238,8 @@ click at Vanilla's reach (3 blocks), no packets a Vanilla client would not send.
   mob is close (not against an axe, which disables it), and while a skeleton or pillager
   aims, also one it is not fighting (turned towards it when the target is not in reach);
   lowered a tick before the next hit (a client cannot attack while using an item).
-- **Bow**: from 7 blocks (creepers 5, shooters 12), fully drawn, aimed ahead of a moving
+- **Bow**: from 7 blocks (creepers 5, shooters 12; fast melee mobs from where they cannot
+  arrive while it draws, a spider 8.5), fully drawn, aimed ahead of a moving
   target and above for the arrow's drop; only with arrows; never at endermen.
 - **Gear**: puts on better armour it carries (select, right-click), chooses the weapon with
   the most damage per second.
@@ -248,15 +249,23 @@ click at Vanilla's reach (3 blocks), no packets a Vanilla client would not send.
   glances) and never shot; witches are rushed; drowned are not followed into the water;
   spiders count as hostile at night or when angry.
 - **Several mobs**: the most dangerous first (a creeper coming close, then a shooter in reach
-  on foot, then the nearest; a hurt one a little earlier). Between hits it backs away from the
+  on foot, then the nearest; one that deals much damage for its health, such as a
+  vindicator, and a hurt one a little earlier). Between hits it backs away from the
   middle of all of them, so they stay on one side, steps round when it stands between two,
   never steps into the reach of a mob it is not hitting, keeps a melee mob between itself and
   a shooter, and aims low when an enderman stands behind the target. Witches are met within
   16 blocks like shooters. A ghast's fireball in reach is hit back towards the ghast.
 - **Crowds**: against three or more melee mobs that are still a step away the bot pillars
-  up two blocks (zombies cannot hit up there) and hits down, then steps off when they are
-  gone; hit or knocked about for two seconds on the way up, it fights on the ground
-  instead. Armoured with a shield it never pillars: it holds its ground behind the shield.
+  up two blocks (zombies cannot hit up there; three against wither skeletons: a mob only
+  reaches a player whose feet are below the top of its hitbox) and hits down, then steps
+  off when they are gone; hit or knocked about on the way up, it fights on the ground
+  instead. Armoured with a shield it holds its ground behind the shield instead, unless the
+  fight on the ground is lost by its estimate: against melee mobs it cannot beat (a piglin
+  brute, a vindicator) it starts the fight at once and pillars up before they arrive, with
+  any gear, when it has the blocks and no shooter, creeper, spider or enderman is about.
+- **Bare hands**: a mob hit again within half a second only takes what the new hit deals
+  beyond the last one (Vanilla's hurt cooldown), so the hand hits every ten ticks, not
+  every five, each as a sprint hit whose knockback keeps the mob out of its own reach.
 - **Health**: below 4 hearts it runs from mobs it can outrun (clearly slower than a sprint by
   their Vanilla walking speed, not climbing or teleporting) until it has healed (eating
   while hurt keeps natural regeneration going) and fights back when cornered or when a mob
@@ -267,14 +276,17 @@ click at Vanilla's reach (3 blocks), no packets a Vanilla client would not send.
   works.
 - **Judging the fight**: before and during a fight it estimates the damage it would take
   until all threats within 16 blocks are dead (their count, health and attack from Vanilla's
-  entity attributes; shooters, creepers in a crowd; its own weapon, sweeps, armour, shield,
+  entity attributes; shooters, creepers in a crowd; its own weapon at most one hit per hurt
+  cooldown, sweeps, armour, shield,
   bow, a pillar against walking mobs, regeneration from a full food bar) against its health
   less two hearts; melee mobs close in at their Vanilla walking speed. It fights what it can
   beat (one to three zombies with a sword) and keeps working between fights; when the
   estimate tips over, or it lost three hearts in five seconds, it disengages early (reflex
   `retreat`) where there is somewhere to go. In a closed place it fights on (turning its
-  back only gives the mobs free hits); only a clearly lost fight (half again more damage
-  than it can take) makes it dig in (`shelter`), before the mobs get to it. Shooters it can neither reach nor shoot (a blaze over the void without a bow)
+  back only gives the mobs free hits); a clearly lost fight (half again more damage than it
+  can take) makes it dig in (`shelter`) before the mobs get to it, rather than run. A calm
+  neutral mob it cannot beat (an enderman without a weapon) it does not attack, not even for
+  a `kill` goal: the goal fails with the reason. Shooters it can neither reach nor shoot (a blaze over the void without a bow)
   count as unwinnable: it hides from them and fights once they come close. With a bow it
   shoots anything out of reach on foot; without one, snowballs at blazes.
 

@@ -14,7 +14,7 @@ use soulbot_path::Goal as PathGoal;
 use crate::planner::{self, Next};
 use crate::skills::{
     Breed, ChestTransfer, Enchant, Explore, Farm, Fight, Fish, Follow, GoTo, MineBlock, Place,
-    Sleep, Trade, UsePortal, Wait,
+    Sleep, Trade, UsePortal, Wait, assess, fights_back, is_threat,
 };
 use crate::{Ctx, Goal, Plan, Skill, Status};
 
@@ -643,6 +643,20 @@ impl Goal for Kill {
         }
         let k = self.kind;
         match ctx.world.nearby_entities(48.0, |e| e.kind == k).first() {
+            // A calm mob the bot cannot beat with what it carries is left alone (attacking a
+            // neutral one only turns it on the bot); one that attacks is fought anyway.
+            Some(e)
+                if fights_back(e)
+                    && !is_threat(e, ctx.world, ctx.tick)
+                    && assess::against(ctx, e.id).ratio >= 1.0 =>
+            {
+                Plan::Failed(format!(
+                    "not attacking the {}: by the bot's own estimate it cannot win with what it \
+                     carries (health {:.0})",
+                    e.name(),
+                    ctx.world.player.health
+                ))
+            }
             Some(e) => Plan::Skill(Box::new(Fight::new(e.id))),
             None => Plan::Skill(Box::new(Explore::surface(48, 1))),
         }

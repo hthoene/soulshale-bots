@@ -14,7 +14,9 @@ mod seal;
 mod survival;
 mod unstuck;
 
-pub use combat::{Disengage, Fight, Retreat, Shelter, assess, equip, is_threat, tactics};
+pub use combat::{
+    Disengage, Fight, Retreat, Shelter, WayOut, assess, equip, fights_back, is_threat, tactics,
+};
 pub use craft::{ChestTransfer, Craft, Smelt};
 pub use dig::{CollectDrops, Dig, Digger, MineBlock, TOSSED_TICKS, worth as worth_collecting};
 pub use follow::Follow;

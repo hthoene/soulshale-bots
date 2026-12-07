@@ -124,6 +124,10 @@ async fn one(
     if let Some(r) = &spec.reflexes {
         params["reflexes"] = json!(r);
     }
+    if let Some(dir) = &spec.record {
+        let file = dir.join(format!("{gear}-night-{seed}.jsonl"));
+        params["record"] = json!(file.to_string_lossy());
+    }
     fleet.call("spawn_bot", params).await?;
     let result = async {
         let status = ready(fleet, bot).await?;
