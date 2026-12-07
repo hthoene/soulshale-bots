@@ -64,10 +64,7 @@ const GROUP: &[(&str, i32, i32)] = &[
 /// The mobs of a scenario for the run with `seed`; `None` for an unknown name.
 pub fn summons(scenario: &str, seed: u64) -> Option<Vec<Summon>> {
     if scenario == "group" {
-        return GROUP
-            .iter()
-            .map(|&(k, dx, dz)| summon(k, dx, dz))
-            .collect();
+        return GROUP.iter().map(|&(k, dx, dz)| summon(k, dx, dz)).collect();
     }
     if scenario == "random" {
         // Two to four different hostile mobs, picked by the seed (no enderman: it only
@@ -125,7 +122,10 @@ fn ring(kinds: &[&str]) -> Option<Vec<Summon>> {
             #[allow(clippy::cast_precision_loss, reason = "a handful of mobs")]
             let a = step * i as f64;
             #[allow(clippy::cast_possible_truncation, reason = "small offsets")]
-            let (dx, dz) = ((a.sin() * 8.0).round() as i32, (a.cos() * 8.0).round() as i32);
+            let (dx, dz) = (
+                (a.sin() * 8.0).round() as i32,
+                (a.cos() * 8.0).round() as i32,
+            );
             summon(k, dx, dz)
         })
         .collect()

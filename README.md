@@ -235,8 +235,9 @@ click at Vanilla's reach (3 blocks), no packets a Vanilla client would not send.
   recharges, circling the target in a seeded direction; never off a ledge, into lava or (on
   land) into water.
 - **Shield**: equipped into the offhand by itself; raised while the weapon recharges and a
-  mob is close, and while a skeleton or pillager aims; lowered a tick before the next hit (a
-  client cannot attack while using an item).
+  mob is close (not against an axe, which disables it), and while a skeleton or pillager
+  aims, also one it is not fighting (turned towards it when the target is not in reach);
+  lowered a tick before the next hit (a client cannot attack while using an item).
 - **Bow**: from 7 blocks (creepers 5, shooters 12), fully drawn, aimed ahead of a moving
   target and above for the arrow's drop; only with arrows; never at endermen.
 - **Gear**: puts on better armour it carries (select, right-click), chooses the weapon with
@@ -246,14 +247,24 @@ click at Vanilla's reach (3 blocks), no packets a Vanilla client would not send.
   shot back from afar; endermen are never looked in the face (also not by humanlike
   glances) and never shot; witches are rushed; drowned are not followed into the water;
   spiders count as hostile at night or when angry.
-- **Crowds**: against three or more melee mobs the bot pillars up two blocks (zombies cannot
-  hit up there) and hits down, then steps off when they are gone.
-- **Health**: below 4 hearts it runs from mobs it can outrun until it has healed (eating
+- **Several mobs**: the most dangerous first (a creeper coming close, then a shooter in reach
+  on foot, then the nearest; a hurt one a little earlier). Between hits it backs away from the
+  middle of all of them, so they stay on one side, steps round when it stands between two,
+  never steps into the reach of a mob it is not hitting, keeps a melee mob between itself and
+  a shooter, and aims low when an enderman stands behind the target. Witches are met within
+  16 blocks like shooters. A ghast's fireball in reach is hit back towards the ghast.
+- **Crowds**: against three or more melee mobs that are still a step away the bot pillars
+  up two blocks (zombies cannot hit up there) and hits down, then steps off when they are
+  gone; hit or knocked about for two seconds on the way up, it fights on the ground
+  instead. Armoured with a shield it never pillars: it holds its ground behind the shield.
+- **Health**: below 4 hearts it runs from mobs it can outrun (clearly slower than a sprint by
+  their Vanilla walking speed, not climbing or teleporting) until it has healed (eating
   while hurt keeps natural regeneration going) and fights back when cornered or when a mob
   it cannot outrun (a spider) is close; armoured with a shield it does not run at all
   (running only gives the mobs free hits from behind) and fights on behind the shield.
   Hurt in a long fight, it eats in a lull, when no melee mob can reach it before the meal
-  is done.
+  is done; hurt at all, it keeps the food bar at 18 or more, where natural regeneration
+  works.
 - **Judging the fight**: before and during a fight it estimates the damage it would take
   until all threats within 16 blocks are dead (their count, health and attack from Vanilla's
   entity attributes; shooters, creepers in a crowd; its own weapon, sweeps, armour, shield,
@@ -274,12 +285,14 @@ part follows the reflex switches (`fight`, `flee`, `retreat`, `shelter`, `creepe
 
 `soulbot arena` measures it: for each gear tier and mob a fresh bot (seed + run) stands on a
 walled stone platform 200 blocks up at night, the mob is summoned 8 blocks away and the bot
-fights it (goal `kill`; the group with its reflexes alone). It needs operator rights for the
+fights it (goal `kill`; several mobs with its reflexes alone). A fight is won when no mob is
+left a moment later (slimes split). It needs operator rights for the
 bot name (default `Arena`) and prints one JSON line per run and a summary.
 
 ```sh
 soulbot arena --server 127.0.0.1:25565 --runs 3 \
     [--gear none,stone,iron] [--mobs zombie,skeleton,spider,creeper,enderman,drowned,witch,pillager,slime,blaze,group] \
+    [--timeout 1200] \
     [--reflexes -retreat,-shelter] [--night]
 ```
 
@@ -287,6 +300,13 @@ Gear tiers: `none`; `stone` (stone sword, bread); `iron` (iron sword and axe, sh
 arrows, iron armour, bread, cobblestone), all given into the inventory. `group` is three
 zombies, two skeletons, a spider and a creeper around the bot. `blaze` hovers over the void
 beyond the platform's edge (out of reach on foot), with a short wall near the bot.
+
+Besides these, any common hostile mob of the Overworld and the Nether works on its own
+(`husk`, `stray`, `cave_spider`, `vindicator`, `magma_cube`, `wither_skeleton`,
+`piglin_brute`, `hoglin`, `ghast`, …, with the hand item Vanilla's spawn gives; a ghast alone
+hovers over the void like the blaze), mixes are spread on a ring 8 blocks around the bot
+(`zombie+skeleton`, `spider+creeper`, `3zombie`, `skeleton+witch`), and `random` picks two
+to four kinds by the seed (each run line names its mobs).
 
 `--night` runs the night test instead: per gear tier and run, a bot with a work goal (mine
 the hay bale pile in the middle) on a walled 61×61 dirt platform with a short wall and a

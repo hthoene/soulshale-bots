@@ -373,7 +373,7 @@ impl Reflexes {
         }
         let eating = current == Some(Kind::Eat);
         // Hurt: eat to keep healing (natural regeneration needs a full food bar).
-        let hungry = w.player.food <= 14 || (w.player.health < 14.0 && w.player.food < 20);
+        let hungry = w.player.food <= 14 || hurt_and_peckish(&w.player);
         if (eating || hungry) && ok(Kind::Eat) && has_food(ctx) {
             return Some(Want::Eat);
         }
@@ -430,11 +430,15 @@ impl Reflexes {
         let fighting = current == Some(Kind::Fight);
         let fleeing = current == Some(Kind::Flee);
         let busy = fighting || fleeing;
-        // Melee mobs are met within 6 blocks, shooters within 16 (they keep their distance).
+        // Melee mobs are met within 6 blocks, shooters and potion throwers within 16 (they
+        // keep their distance).
         let engage = |e: &Entity| {
             let d2 = e.dist_sq(me);
-            busy || d2 <= 36.0
-                || (tactics::style(e.name()) == tactics::Style::Ranged && d2 <= 256.0)
+            let far = matches!(
+                tactics::style(e.name()),
+                tactics::Style::Ranged | tactics::Style::Rush
+            );
+            busy || d2 <= 36.0 || (far && d2 <= 256.0)
         };
         // A shelter or a retreat ends itself (when the danger is gone, or the fight can be
         // won again).
@@ -521,7 +525,7 @@ const MEAL_KEEP: f64 = 0.5;
 fn lull_meal(ctx: &Ctx<'_>, eating: bool) -> bool {
     let w = ctx.world;
     let p = &w.player;
-    if !(p.health < 14.0 && p.food < 20) || !has_food(ctx) {
+    if !hurt_and_peckish(p) || !has_food(ctx) {
         return false;
     }
     let me = ctx.body.pos;
@@ -535,6 +539,12 @@ fn lull_meal(ctx: &Ctx<'_>, eating: bool) -> bool {
     })
     .iter()
     .all(|e| (e.dist_sq(me).sqrt() - 2.0).max(0.0) / approach_speed(e) >= need)
+}
+
+/// Hurt and a meal would bring the food bar back to where natural regeneration works (18):
+/// below 7 hearts with room for food, or any hurt with the bar below 18.
+fn hurt_and_peckish(p: &soulbot_world::Player) -> bool {
+    (p.health < 14.0 && p.food < 20) || (p.health < 20.0 && p.food < 18)
 }
 
 /// The fight odds at which digging in beats fighting (expected damage half again the

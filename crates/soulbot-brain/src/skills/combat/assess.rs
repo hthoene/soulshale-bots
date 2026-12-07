@@ -53,8 +53,18 @@ fn mob_dps(e: &Entity) -> f64 {
         "breeze" => 0.6,
         "witch" => 1.5,
         "evoker" => 2.0,
+        // Vanilla sets a slime's attack damage to its size; the smallest slime does no
+        // damage, a magma cube hits 2 harder.
+        "slime" if size(e) <= 1 => 0.0,
+        "slime" => f64::from(size(e)) / MELEE_INTERVAL,
+        "magma_cube" => f64::from(size(e) + 2) / MELEE_INTERVAL,
         _ => attribute(e, "minecraft:attack_damage").unwrap_or(2.0) / MELEE_INTERVAL,
     }
+}
+
+/// A slime's size (the server leaves out the default, 1).
+fn size(e: &Entity) -> i32 {
+    e.size.max(1)
 }
 
 /// How fast a mob closes in on foot, in blocks per second. A mob's move control uses its
@@ -79,9 +89,24 @@ fn attribute(e: &Entity, name: &str) -> Option<f64> {
         .map(|(_, v)| *v)
 }
 
+/// A mob's full health (its `max_health` attribute; a slime's size squared).
+pub fn max_health(e: &Entity) -> Option<f64> {
+    if e.is_slime() {
+        return Some(f64::from(size(e) * size(e)));
+    }
+    attribute(e, "minecraft:max_health")
+}
+
 fn mob_health(e: &Entity) -> f64 {
     e.health.map_or_else(
-        || attribute(e, "minecraft:max_health").unwrap_or(20.0),
+        || {
+            if e.is_slime() {
+                // Vanilla's slime health: size squared.
+                f64::from(size(e) * size(e))
+            } else {
+                attribute(e, "minecraft:max_health").unwrap_or(20.0)
+            }
+        },
         f64::from,
     )
 }
@@ -253,7 +278,8 @@ fn estimate(ctx: &Ctx<'_>, single_file: bool, here: bool) -> Odds {
         });
     }
     // A pillar keeps walking melee mobs (no spiders) away while it hits down.
-    let pillar = melee_near >= 3 && scaffold >= 2 && !climbers && odds.shooters == 0;
+    let pillar =
+        melee_near >= 3 && scaffold >= 2 && !climbers && odds.shooters == 0 && !holds_ground(w);
     // The nearest first. Melee mobs hit less often than they could: the bot keeps them at
     // the edge of reach between its hits, knockback pushes them back, and they get in each
     // other's way.

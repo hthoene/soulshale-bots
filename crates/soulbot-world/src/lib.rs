@@ -410,6 +410,7 @@ impl World {
                         using_since: 0,
                         aggressive: false,
                         swell: 0,
+                        size: 0,
                     },
                 );
             }
@@ -475,10 +476,13 @@ impl World {
                     {
                         e.aggressive = f & 4 != 0;
                     }
-                    if let Some(v) = int16
-                        && e.name() == "creeper"
-                    {
-                        e.swell = *v;
+                    if let Some(v) = int16 {
+                        // Index 16: a creeper's fuse, a slime's size.
+                        if e.name() == "creeper" {
+                            e.swell = *v;
+                        } else if e.is_slime() {
+                            e.size = *v;
+                        }
                     }
                 }
             }
