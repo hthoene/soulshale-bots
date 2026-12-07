@@ -460,8 +460,17 @@ impl Planner<'_, '_> {
         self.choose(&Ingredient(planks))
     }
 
+    /// A mob that always drops `item` (not one that only may: a zombie's rare carrot).
     fn hunt(&self, item: u16) -> Option<Box<dyn Skill>> {
-        let kinds: Vec<u16> = self.ctx.data.entities_dropping(item).collect();
+        let data = self.ctx.data;
+        let kinds: Vec<u16> = data
+            .entities_dropping(item)
+            .filter(|&k| {
+                data.entity_drops(k)
+                    .iter()
+                    .any(|d| d.item == item && d.certain)
+            })
+            .collect();
         let target = self
             .ctx
             .world

@@ -40,3 +40,20 @@ fn planks_burn_and_overworld_is_384_high() {
     let o = data.dimension("minecraft:overworld").unwrap();
     assert_eq!((o.min_y, o.height), (-64, 384));
 }
+
+#[test]
+fn chance_drops_are_not_certain() {
+    let data = GameData::load().unwrap();
+    let certain = |drops: &[loot::Drop], name: &str| {
+        let i = item(name).unwrap();
+        drops.iter().find(|d| d.item == i).map(|d| d.certain)
+    };
+    let zombie = data.entity_drops(entity_type("zombie").unwrap());
+    assert_eq!(certain(zombie, "rotten_flesh"), Some(true));
+    assert_eq!(certain(zombie, "carrot"), Some(false));
+    assert_eq!(certain(zombie, "iron_ingot"), Some(false));
+    let gravel = data.block_drops(block("gravel").unwrap());
+    assert_eq!(certain(gravel, "flint"), Some(false));
+    let leaves = data.block_drops(block("oak_leaves").unwrap());
+    assert_eq!(certain(leaves, "apple"), Some(false));
+}

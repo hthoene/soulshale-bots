@@ -355,3 +355,35 @@ fn a_zombie_in_a_cave_far_below_is_no_hopeless_fight() {
     });
     assert!(odds.ratio < 1.0, "{odds:?}");
 }
+
+#[test]
+fn rare_drops_are_not_hunted() {
+    // A zombie drops a carrot only now and then: no way to get carrots.
+    let mut w = air_world(&ground(64));
+    w.apply(&Event::AddEntity {
+        id: 7,
+        uuid: 7,
+        kind: soulbot_data::entity_type("zombie").unwrap(),
+        pos: [3.5, 65.0, 0.5],
+        data: 0,
+    });
+    w.apply(&Event::AddEntity {
+        id: 8,
+        uuid: 8,
+        kind: soulbot_data::entity_type("cow").unwrap(),
+        pos: [6.5, 65.0, 0.5],
+        data: 0,
+    });
+    let body = body_at(&mut w, [0.5, 65.0, 0.5]);
+    let carrot = with_ctx(&w, &body, 1, &[], |ctx| {
+        crate::planner::probe(ctx, item("carrot"), 1)
+    });
+    assert!(matches!(carrot, Next::Impossible(_)), "{carrot:?}");
+    let beef = with_ctx(&w, &body, 1, &[], |ctx| {
+        crate::planner::probe(ctx, item("beef"), 1)
+    });
+    let Next::Do(s) = beef else {
+        panic!("expected a hunt, got {beef:?}")
+    };
+    assert_eq!(s.name(), "fight 8");
+}
