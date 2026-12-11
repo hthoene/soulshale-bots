@@ -425,8 +425,12 @@ The skill system is built so these fit in as further skills and goals; they are 
 
 ```sh
 cargo build --release
-scripts/check.sh   # format, clippy (warnings are errors), tests
+scripts/check.sh   # file lengths, format, clippy (warnings are errors), tests
 ```
+
+Clean code is enforced by the workspace lints (`Cargo.toml`, `clippy.toml`): clippy pedantic,
+no `unwrap`/`expect`/`panic` outside tests, functions of at most 150 lines, and every
+`#[allow]` names its `reason`. `scripts/file-lengths.sh` keeps every Rust file at most 1500 lines.
 
 ## Licence
 
