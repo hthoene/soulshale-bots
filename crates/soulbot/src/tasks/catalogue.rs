@@ -182,7 +182,7 @@ pub const TASKS: &[Task] = &[
     },
     Task {
         id: "diamonds",
-        goal: || json!({"type": "obtain", "item": "diamond", "more": 3}),
+        goal: || json!({"type": "obtain", "item": "diamond_pickaxe", "more": 1}),
         budget: 60 * MINUTE,
         weight: 2,
         when: When::IronPick,
