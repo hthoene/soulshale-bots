@@ -672,6 +672,10 @@ fn drops_nearby(ctx: &Ctx<'_>) -> bool {
             .world
             .nearby_entities(4.0, |e| {
                 e.name() == "item"
+                    && !crate::skills::avoided(
+                        ctx,
+                        BlockPos::containing(e.pos[0], e.pos[1], e.pos[2]),
+                    )
                     && match e.item.as_ref() {
                         Some(stack) => crate::skills::worth_collecting(ctx, stack),
                         None => free,

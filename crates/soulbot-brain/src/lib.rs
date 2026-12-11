@@ -123,6 +123,9 @@ pub struct Output {
     /// Decisions with their reason (goal and skill changes, reflexes, getting unstuck), for
     /// the bot's log: they explain later why the bot did what it did.
     pub decisions: Vec<String>,
+    /// Places the bot could not get to (an item no path leads to): left alone for a while
+    /// like the blocks of failed steps ([`Ctx::avoid`]).
+    pub unreachable: Vec<BlockPos>,
 }
 
 impl Output {
@@ -538,6 +541,10 @@ impl Brain {
                 head: ctx.head,
             };
             self.decide(&mut inner);
+        }
+        for p in std::mem::take(&mut ctx.out.unreachable) {
+            self.avoid.retain(|&(q, _)| q != p);
+            self.avoid.push((p, ctx.tick + AVOID_TICKS));
         }
         self.keep = keep;
         let c = &mut ctx.out.controls;

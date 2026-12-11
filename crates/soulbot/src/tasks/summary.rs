@@ -1,0 +1,364 @@
+//! The summary of task rotations on one or more servers: per server and task how often it
+//! was done, failed, ran out of time or hung, how long it took, the top causes of hangs, and
+//! where the servers differ. A task that succeeds on Vanilla but not on the other server (or
+//! the other way round) is a server finding; one that fails on both is a bot finding.
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::path::PathBuf;
+
+use serde_json::{Value, json};
+
+/// The server results are compared against.
+const REFERENCE: &str = "vanilla";
+/// Attempts per server a comparison needs.
+const MIN_ATTEMPTS: u64 = 2;
+/// Difference in success rate that counts as a deviation.
+const RATE_GAP: f64 = 0.5;
+/// Median time ratio that counts as a deviation.
+const SLOWER: f64 = 2.0;
+
+#[derive(Debug, Default)]
+struct Row {
+    attempts: u64,
+    done: u64,
+    failed: u64,
+    timeout: u64,
+    stuck: u64,
+    trivial: u64,
+    deaths: u64,
+    seconds: Vec<u64>,
+    reasons: BTreeMap<String, u64>,
+}
+
+impl Row {
+    fn rate(&self) -> f64 {
+        if self.attempts == 0 {
+            return 0.0;
+        }
+        #[allow(clippy::cast_precision_loss, reason = "task counts are small")]
+        let r = self.done as f64 / self.attempts as f64;
+        r
+    }
+
+    fn median(&self) -> Option<u64> {
+        let mut s = self.seconds.clone();
+        s.sort_unstable();
+        s.get(s.len() / 2).copied()
+    }
+
+    fn json(&self) -> Value {
+        json!({
+            "attempts": self.attempts,
+            "done": self.done,
+            "failed": self.failed,
+            "timeout": self.timeout,
+            "stuck": self.stuck,
+            "trivial": self.trivial,
+            "deaths": self.deaths,
+            "success_rate": (self.rate() * 100.0).round() / 100.0,
+            "median_seconds": self.median(),
+            "reasons": self.reasons,
+        })
+    }
+}
+
+#[derive(Debug, Default)]
+struct Server {
+    tasks: BTreeMap<String, Row>,
+    causes: BTreeMap<String, u64>,
+    /// (task, cause, detail) → count.
+    hangs: BTreeMap<(String, String, String), u64>,
+}
+
+fn lines(path: &PathBuf) -> Vec<Value> {
+    std::fs::read_to_string(path)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect()
+}
+
+fn str_of<'a>(v: &'a Value, k: &str) -> &'a str {
+    v.get(k).and_then(Value::as_str).unwrap_or("")
+}
+
+/// Reads the results in `dirs` (their `tasks.jsonl` and `stuck.jsonl`) from unix second
+/// `since` on.
+fn collect(dirs: &[PathBuf], since: u64) -> BTreeMap<String, Server> {
+    let mut servers: BTreeMap<String, Server> = BTreeMap::new();
+    let recent = |v: &Value| v.get("at").and_then(Value::as_u64).unwrap_or(0) >= since;
+    for dir in dirs {
+        for t in lines(&dir.join("tasks.jsonl")).iter().filter(|v| recent(v)) {
+            let server = servers.entry(str_of(t, "server").to_owned()).or_default();
+            let row = server
+                .tasks
+                .entry(str_of(t, "task").to_owned())
+                .or_default();
+            let result = str_of(t, "result");
+            if result == "trivial" {
+                row.trivial += 1;
+                continue;
+            }
+            row.attempts += 1;
+            row.deaths += t.get("deaths").and_then(Value::as_u64).unwrap_or(0);
+            match result {
+                "done" => {
+                    row.done += 1;
+                    row.seconds
+                        .push(t.get("seconds").and_then(Value::as_u64).unwrap_or(0));
+                }
+                "failed" => row.failed += 1,
+                "timeout" => row.timeout += 1,
+                _ => row.stuck += 1,
+            }
+            if result != "done" {
+                let reason = str_of(t, "reason");
+                let reason: String = reason.chars().take(120).collect();
+                *row.reasons
+                    .entry(format!("{result}: {reason}"))
+                    .or_default() += 1;
+            }
+        }
+        for s in lines(&dir.join("stuck.jsonl")).iter().filter(|v| recent(v)) {
+            let server = servers.entry(str_of(s, "server").to_owned()).or_default();
+            let cause = str_of(s, "cause").to_owned();
+            *server.causes.entry(cause.clone()).or_default() += 1;
+            let detail: String = str_of(s, "detail").chars().take(160).collect();
+            *server
+                .hangs
+                .entry((str_of(s, "task").to_owned(), cause, detail))
+                .or_default() += 1;
+        }
+    }
+    servers
+}
+
+/// One task compared between the reference and another server.
+fn compare(task: &str, other: &str, r: &Row, o: &Row) -> Option<Value> {
+    if r.attempts < MIN_ATTEMPTS || o.attempts < MIN_ATTEMPTS {
+        return None;
+    }
+    let (rr, or) = (r.rate(), o.rate());
+    let what = |row: &Row| format!("{}/{} done", row.done, row.attempts);
+    let (finding, text) = if rr - or >= RATE_GAP {
+        (
+            "server",
+            format!(
+                "succeeds on {REFERENCE} ({}), fails on {other} ({}); {other}: {}",
+                what(r),
+                what(o),
+                o.reasons.keys().cloned().collect::<Vec<_>>().join("; ")
+            ),
+        )
+    } else if or - rr >= RATE_GAP {
+        (
+            "server",
+            format!(
+                "succeeds on {other} ({}), fails on {REFERENCE} ({}); {REFERENCE}: {}",
+                what(o),
+                what(r),
+                r.reasons.keys().cloned().collect::<Vec<_>>().join("; ")
+            ),
+        )
+    } else if rr < 0.5 && or < 0.5 {
+        (
+            "bot",
+            format!(
+                "fails on both ({REFERENCE} {}, {other} {})",
+                what(r),
+                what(o)
+            ),
+        )
+    } else {
+        let slower = match (r.median(), o.median()) {
+            #[allow(clippy::cast_precision_loss, reason = "seconds of one task")]
+            (Some(a), Some(b)) if r.done >= MIN_ATTEMPTS && o.done >= MIN_ATTEMPTS => {
+                let (a, b) = (a.max(1) as f64, b.max(1) as f64);
+                if b / a >= SLOWER {
+                    Some(format!(
+                        "{b:.0} s on {other} against {a:.0} s on {REFERENCE}"
+                    ))
+                } else if a / b >= SLOWER {
+                    Some(format!(
+                        "{a:.0} s on {REFERENCE} against {b:.0} s on {other}"
+                    ))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+        ("slower", slower?)
+    };
+    Some(json!({"task": task, "server": other, "finding": finding, "what": text}))
+}
+
+/// The summary as JSON.
+pub fn summarize(dirs: &[PathBuf], since: u64, until: u64) -> Value {
+    let servers = collect(dirs, since);
+    let mut findings = Vec::new();
+    if let Some(reference) = servers.get(REFERENCE) {
+        for (label, s) in servers.iter().filter(|(l, _)| *l != REFERENCE) {
+            for (task, o) in &s.tasks {
+                if let Some(r) = reference.tasks.get(task)
+                    && let Some(f) = compare(task, label, r, o)
+                {
+                    findings.push(f);
+                }
+            }
+        }
+    }
+    let per_server: serde_json::Map<String, Value> = servers
+        .iter()
+        .map(|(label, s)| {
+            let mut hangs: Vec<(&(String, String, String), &u64)> = s.hangs.iter().collect();
+            hangs.sort_by(|a, b| b.1.cmp(a.1));
+            let sum = |f: &dyn Fn(&Row) -> u64| s.tasks.values().map(f).sum::<u64>();
+            (
+                label.clone(),
+                json!({
+                    "attempts": sum(&|r| r.attempts),
+                    "done": sum(&|r| r.done),
+                    "failed": sum(&|r| r.failed),
+                    "timeout": sum(&|r| r.timeout),
+                    "stuck": sum(&|r| r.stuck),
+                    "deaths": sum(&|r| r.deaths),
+                    "tasks": s.tasks.iter().map(|(k, r)| (k.clone(), r.json())).collect::<serde_json::Map<_, _>>(),
+                    "stuck_causes": s.causes,
+                    "top_hangs": hangs.iter().take(10).map(|((t, c, d), n)| json!({"task": t, "cause": c, "detail": d, "count": n})).collect::<Vec<_>>(),
+                }),
+            )
+        })
+        .collect();
+    json!({"from": since, "to": until, "servers": per_server, "findings": findings})
+}
+
+/// The summary as Markdown.
+pub fn markdown(summary: &Value) -> String {
+    let mut out = String::from("# Bot task rotation\n\n");
+    let empty = serde_json::Map::new();
+    let servers = summary
+        .get("servers")
+        .and_then(Value::as_object)
+        .unwrap_or(&empty);
+    let labels: Vec<&String> = servers.keys().collect();
+    let _ = writeln!(
+        out,
+        "Period: unix {} to {}.\n",
+        summary.get("from").unwrap_or(&Value::Null),
+        summary.get("to").unwrap_or(&Value::Null)
+    );
+    out.push_str("| Server | Tasks | Done | Failed | Timeout | Stuck | Deaths |\n|---|---|---|---|---|---|---|\n");
+    for (l, s) in servers {
+        let n = |k: &str| s.get(k).and_then(Value::as_u64).unwrap_or(0);
+        let _ = writeln!(
+            out,
+            "| {l} | {} | {} | {} | {} | {} | {} |",
+            n("attempts"),
+            n("done"),
+            n("failed"),
+            n("timeout"),
+            n("stuck"),
+            n("deaths")
+        );
+    }
+    let mut tasks: Vec<&String> = servers
+        .values()
+        .filter_map(|s| s.get("tasks").and_then(Value::as_object))
+        .flat_map(|t| t.keys())
+        .collect();
+    tasks.sort();
+    tasks.dedup();
+    out.push_str("\n## Tasks (done/attempts, median seconds of the successes)\n\n| Task |");
+    for l in &labels {
+        let _ = write!(out, " {l} |");
+    }
+    out.push_str("\n|---|");
+    out.push_str(&"---|".repeat(labels.len()));
+    out.push('\n');
+    for t in tasks {
+        let _ = write!(out, "| {t} |");
+        for l in &labels {
+            let row = servers
+                .get(*l)
+                .and_then(|s| s.get("tasks"))
+                .and_then(|x| x.get(t));
+            let cell = row.map_or_else(
+                || "–".to_owned(),
+                |r| {
+                    let n = |k: &str| r.get(k).and_then(Value::as_u64).unwrap_or(0);
+                    let med = r
+                        .get("median_seconds")
+                        .and_then(Value::as_u64)
+                        .map(|m| format!(", {m} s"))
+                        .unwrap_or_default();
+                    format!("{}/{}{med}", n("done"), n("attempts"))
+                },
+            );
+            let _ = write!(out, " {cell} |");
+        }
+        out.push('\n');
+    }
+    out.push_str("\n## Findings\n\n");
+    let findings = summary.get("findings").and_then(Value::as_array);
+    if findings.is_none_or(Vec::is_empty) {
+        out.push_str("None (or too few attempts to compare).\n");
+    }
+    for f in findings.into_iter().flatten() {
+        let _ = writeln!(
+            out,
+            "- **{}** ({} finding): {}",
+            str_of(f, "task"),
+            str_of(f, "finding"),
+            str_of(f, "what")
+        );
+    }
+    out.push_str("\n## Hangs\n");
+    for (l, s) in servers {
+        let _ = writeln!(out, "\n### {l}\n");
+        if let Some(c) = s.get("stuck_causes").and_then(Value::as_object) {
+            let causes: Vec<String> = c.iter().map(|(k, v)| format!("{k} {v}")).collect();
+            let _ = writeln!(
+                out,
+                "Causes: {}\n",
+                if causes.is_empty() {
+                    "none".to_owned()
+                } else {
+                    causes.join(", ")
+                }
+            );
+        }
+        for h in s
+            .get("top_hangs")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let _ = writeln!(
+                out,
+                "- {}× {} in {}: {}",
+                h.get("count").and_then(Value::as_u64).unwrap_or(0),
+                str_of(h, "cause"),
+                str_of(h, "task"),
+                str_of(h, "detail")
+            );
+        }
+    }
+    out
+}
+
+/// `YYYY-MM-DD` (UTC) of a unix second.
+pub fn date(unix: u64) -> String {
+    // Days to a civil date (proleptic Gregorian calendar).
+    let z = i64::try_from(unix / 86_400).unwrap_or(0) + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}")
+}

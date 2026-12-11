@@ -33,6 +33,8 @@ pub struct ChatControl {
     inner: Option<Box<dyn Goal>>,
     /// The main goal: worked on while no chat command runs, resumed when one ends.
     background: Option<Box<dyn Goal>>,
+    /// End together with the main goal (`{"end": true}`) instead of waiting for commands.
+    end_with_goal: bool,
     seen: u64,
 }
 
@@ -48,6 +50,7 @@ impl ChatControl {
         };
         Ok(Self {
             background,
+            end_with_goal: v.get("end").and_then(Value::as_bool).unwrap_or(false),
             ..Self::default()
         })
     }
@@ -119,7 +122,15 @@ impl Goal for ChatControl {
                 Some(Plan::Failed(why)) if commanded => self.end_command(ctx, Some(&why)),
                 Some(Plan::Done) => {
                     self.background = None;
-                    return Plan::Wait;
+                    return if self.end_with_goal {
+                        Plan::Done
+                    } else {
+                        Plan::Wait
+                    };
+                }
+                Some(Plan::Failed(why)) if self.end_with_goal => {
+                    self.background = None;
+                    return Plan::Failed(why);
                 }
                 Some(Plan::Failed(why)) => {
                     ctx.out.note(format!("main goal failed: {why}"));

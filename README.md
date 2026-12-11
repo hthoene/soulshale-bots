@@ -41,6 +41,8 @@ A goal is what a bot works on until it is done. On the command line it has a sho
 | `follow` | `follow:Alex` | Keeps close to a player. |
 | `career` | `career` | The default of `soulbot run`: gears up like a player (stone tools, then iron tools, a shield, full iron armour worn, torches, food, a bed), then works through a weighted catalogue of goals whose prerequisites hold: travelling far, mining coal, iron and diamonds, hunting, farming, a shelter, trading, breeding, fishing, an enchanting table and enchanting, preparing for and entering the Nether (only with iron gear, food and a lit portal in sight), crafting useful things, putting bulk blocks into a chest when the inventory is full. Seeded by the bot's seed (the same seed makes the same choices); about one bot in five starts with another goal than gear. Progress survives restarts; `status` shows the plan (`plan`: the step, the observed facts it was chosen on, what is done or failed). Any explicit goal replaces it. |
 | `gear` | `gear:iron` | Gears up to a tier (`stone`, `iron`, `diamond`); a better tier of a piece counts. |
+| `armour` | `armour`, `{"type":"armour","material":"leather","pieces":1}` | Makes or finds a set of armour and wears it, chestplate first: iron once it can mine iron, leather before (`material` chooses); `pieces` only the next pieces not owned yet. Any goal puts on better armour and a shield the bot picks up or makes on the way. |
+| `unstuck` | `unstuck` | Gets out of a hole, pit or enclosed space (a staircase or pillar up, then a few steps away). |
 | `travel` | `travel:600` | Travels that many blocks from where it starts along one heading (`heading` in degrees, default seeded), turning aside where blocked. |
 | `explore` | `explore` | Explores on and on along a seeded heading that drifts slowly: new chunks and biomes instead of circles. |
 | `kill` | `kill:zombie:3` | Hunts entities of a type. |
@@ -52,7 +54,7 @@ A goal is what a bot works on until it is done. On the command line it has a sho
 | `enchant` | `enchant:iron_pickaxe` | Enchants at a table with lapis lazuli. |
 | `store` / `take` | `take:coal:8` | Puts items into or takes them from the nearest chest or barrel. |
 | `sleep`, `portal` | `sleep` | Sleeps in a bed (placing one it carries); walks into a portal. |
-| `chat` | `chat`, `{"type":"chat","goal":{…}}` | Obeys chat: `<botname|bots> follow me`, `come here`, `stop`, `continue`, `get <item> [n]`, `craft <item> [n]`, `give me <item|all> [n]`, `mine <block> [n]`, `goto x y z`, `help`. The bot answers what it does or why it can't. With `goal`, works on that goal while no command runs; when a command ends, fails or is stopped (`continue`), the bot goes back to that goal where it left off. A failing command never ends the bot. `follow`/`come` find far players by the locator bar and keep up with flying, swimming and teleporting players. |
+| `chat` | `chat`, `{"type":"chat","goal":{…}}` | `"end": true` ends it with its goal. Obeys chat: `<botname|bots> follow me`, `come here`, `stop`, `continue`, `get <item> [n]`, `craft <item> [n]`, `give me <item|all> [n]`, `mine <block> [n]`, `goto x y z`, `help`. The bot answers what it does or why it can't. With `goal`, works on that goal while no command runs; when a command ends, fails or is stopped (`continue`), the bot goes back to that goal where it left off. A failing command never ends the bot. `follow`/`come` find far players by the locator bar and keep up with flying, swimming and teleporting players. |
 | `sequence` | `{"type":"sequence","goals":[…]}` | Goals one after another. |
 | `idle` | `idle` | Nothing; reflexes still run. |
 
@@ -110,6 +112,8 @@ soulbot ctl      break_block bot=Bot x=10 y=64 z=-3   # any method of the API
 soulbot compare  --a host:25565 --b host:25566 --goal obtain:iron_ingot:1 --ticks 2400
 soulbot diff     a.jsonl b.jsonl
 soulbot arena    --server host:port --runs 3      # fight test, see Combat
+soulbot tasks    --server host:port --name Bot --out DIR [--label soulshale]  # task rotation
+soulbot tasks-report DIR... [--hours 24] [--out REPORTS]
 soulbot goals
 ```
 
@@ -360,6 +364,36 @@ Vanilla 26.3 and Soulshale with profile `vanilla`; humanlike on, all reflexes on
 Creepers and slimes are now killed instead of avoided, skeletons without a weapon and groups
 with gear are won; those long fights raise the mean time to kill. Still lost: a witch without
 a weapon (it heals faster than fists hurt) and most groups without gear.
+
+## Task rotation
+
+`soulbot tasks` lets one bot play on a normal world, one realistic survival task after the
+other: gather wood, make tools, mine stone, coal and iron, smelt charcoal, get food, build a
+hut, put on armour, travel, and at night fight a zombie or sleep in a carried bed (trading
+when a villager is near). The order is seeded by the bot's seed and weighted, a task fits the
+time of day and what the bot carries (`obtain` tasks ask for more than it already has), and
+every task has a generous time budget. A task done within five seconds was already done and
+counts apart (`trivial`).
+
+A watch looks at the bot every two seconds and notices a hang: no progress (not 8 blocks away
+and no item gained or used for three minutes, a shelter or a bed excepted), the same step
+failing four times in five minutes (`path_failure` when no path was found), the same decision
+ten times without anything gained (`loop`), a health spiral (health at most 6 for a minute
+while switching between fleeing and fighting), three deaths in one task, or the budget used
+up (`deadline`). It writes a compact report to `stuck.jsonl` (position, goal, plan, activity,
+reflex, health, inventory, the last 40 decisions and notes) and recovers like a player would:
+first it plans the task again, then it gets out of where it is (`unstuck` goal), then it
+gives the task up. Each ended task is a line in `tasks.jsonl` (result `done`, `failed`,
+`timeout`, `stuck` or `trivial`, seconds, deaths, hangs); `state.json` lets a restarted
+runner go on with the same task. Players can still give chat commands while a task runs.
+
+Run the same rotation (same bot name and seed) on two servers with the same world, one of them
+labelled `vanilla`, and `soulbot tasks-report` compares them: per server and task how often
+it was done, failed, ran out of time or hung and the median time of the successes, the top
+causes of hangs, and the findings: a task that succeeds on Vanilla but not on the other
+server (or the other way round, at least two attempts each and half the success rate apart)
+is a server finding, one that fails on both a bot finding, one that takes twice as long a
+`slower` one. With `--out` it writes `<date>.json` and `<date>.md`.
 
 ## Inventory and food
 

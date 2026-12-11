@@ -311,7 +311,13 @@ pub fn upkeep_skill(ctx: &Ctx<'_>) -> Option<Box<dyn Skill>> {
     let w = ctx.world;
     // Only search for an anvil when there is something to repair at one.
     let anvil = anvil_job(w, ctx.data, true).and_then(|_| anvil_near(w));
-    Some(match upkeep(w, ctx.data, anvil.is_some())? {
+    let job = upkeep(w, ctx.data, anvil.is_some());
+    // Better armour or a shield picked up or made on the way is put on at once, whatever
+    // the goal (worn-out armour comes off first).
+    if !matches!(job, Some(Upkeep::TakeOff(_))) && crate::skills::wants_equip(w) {
+        return Some(Box::new(crate::career::PutOn::default()));
+    }
+    Some(match job? {
         Upkeep::TakeOff(s) => Box::new(TakeOff::new(s)),
         Upkeep::Anvil(s) => Box::new(AnvilRepair::new(
             w.inventory.get(s).item,

@@ -75,6 +75,19 @@ fn candidates(data: &GameData) -> Vec<u16> {
     foods.into_iter().map(|(_, id)| id).collect()
 }
 
+/// Food that only drops now and then from blocks (apples from leaves): breaking hundreds of
+/// leaves is no way to feed oneself; animals, crops and bushes are.
+fn chance_only(data: &GameData, item: u16) -> bool {
+    let mut blocks = data.blocks_dropping(item).peekable();
+    blocks.peek().is_some()
+        && data.recipes_for(item).next().is_none()
+        && !blocks.any(|b| {
+            data.block_drops(b)
+                .iter()
+                .any(|d| d.item == item && d.certain)
+        })
+}
+
 /// Gets safe food until the inventory holds `points` food points.
 #[derive(Debug)]
 pub struct GetFood {
@@ -107,7 +120,7 @@ impl Goal for GetFood {
         let foods = self.foods.get_or_insert_with(|| candidates(ctx.data));
         self.unreachable.retain(|(_, until)| ctx.tick < *until);
         for &item in foods.iter() {
-            if self.unreachable.iter().any(|(i, _)| *i == item) {
+            if self.unreachable.iter().any(|(i, _)| *i == item) || chance_only(ctx.data, item) {
                 continue;
             }
             let nutrition = u32::try_from(util::safe_food_value(item))

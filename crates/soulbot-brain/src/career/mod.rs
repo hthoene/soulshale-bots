@@ -17,12 +17,12 @@ use serde_json::{Value, json};
 use soulbot_data::GameData;
 
 pub use catalogue::{Choice, Facts, History, SIGHT, choose};
-pub use gear::{GearUp, Tier, has_piece};
+pub use gear::{Armour, GearUp, PutOn, Tier, has_piece};
 pub use journey::Journey;
 
 use crate::{Ctx, Goal, GoalRegistry, Plan, Status};
 
-/// Registers `career`, `gear`, `travel` and `explore`.
+/// Registers `career`, `gear`, `armour`, `travel` and `explore`.
 pub fn register(r: &mut GoalRegistry) {
     r.register(
         "explore",
@@ -38,6 +38,11 @@ pub fn register(r: &mut GoalRegistry) {
         "gear",
         "Gear up like a player: {tier: stone|iron|diamond} (tools, shield, armour worn, torches, food, a bed).",
         |v| Ok(Box::new(GearUp::from_spec(v)?)),
+    );
+    r.register(
+        "armour",
+        "Make or find a full set of armour and wear it: {material?: leather|iron|diamond} (default iron once iron can be mined, leather before), {pieces?: n} only the next n pieces not owned yet.",
+        |v| Ok(Box::new(Armour::from_spec(v)?)),
     );
     r.register(
         "career",

@@ -16,9 +16,12 @@ mod unstuck;
 
 pub use combat::{
     Disengage, Fight, Retreat, Shelter, WayOut, assess, equip, fights_back, is_threat, tactics,
+    wants_equip,
 };
 pub use craft::{ChestTransfer, Craft, Smelt};
-pub use dig::{CollectDrops, Dig, Digger, MineBlock, TOSSED_TICKS, worth as worth_collecting};
+pub use dig::{
+    CollectDrops, Dig, Digger, MineBlock, TOSSED_TICKS, avoided, worth as worth_collecting,
+};
 pub use follow::Follow;
 pub use give::Give;
 pub use interact::{Breed, Enchant, Farm, Fish, Trade, UsePortal};

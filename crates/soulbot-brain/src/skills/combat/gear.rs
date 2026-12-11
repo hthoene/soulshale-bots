@@ -71,6 +71,26 @@ pub fn has_shield(world: &World) -> bool {
     shield().is_some_and(|s| off.item == s && !off.is_empty() && crate::wear::usable(off))
 }
 
+/// Whether there is better armour to put on or a carried shield to hold in the offhand.
+pub fn wants_equip(world: &World) -> bool {
+    if world.menu.is_some() {
+        return false;
+    }
+    if better_armor(world).is_some() {
+        return true;
+    }
+    let Some(sh) = shield() else { return false };
+    let inv = &world.inventory;
+    !has_shield(world)
+        && inv
+            .storage_slots()
+            .filter(|&s| s != slot::OFFHAND)
+            .any(|s| {
+                let st = inv.get(s);
+                st.item == sh && !st.is_empty() && crate::wear::usable(st)
+            })
+}
+
 /// One step towards wearing the best armour and holding a shield in the offhand, like a
 /// player does it (select the piece, right-click it; the shield with the swap-hands key).
 /// True when it acted this tick.
