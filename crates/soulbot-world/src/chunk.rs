@@ -147,13 +147,14 @@ fn read_container(
     block: bool,
     biome_count: usize,
 ) -> soulshale_protocol::Result<Option<Section>> {
-    let entries = if block { VOLUME } else { 64 };
+    // Since 26.4 biomes are per block too (`Strategy.createForBiomes`: 16³ entries).
+    let entries = VOLUME;
     let read_bits = r.u8()?;
     // Vanilla's `Strategy`: which configuration a bit count selects.
     let (bits, direct) = match (block, read_bits) {
         (_, 0) => (0, false),
         (true, 1..=4) => (4, false),
-        (true, 5..=8) | (false, 1..=3) => (read_bits, false),
+        (true, 5..=8) | (false, 1..=8) => (read_bits, false),
         (true, _) => (global_bits(soulbot_data::tables::block::STATE_COUNT), true),
         (false, _) => (global_bits(biome_count), true),
     };
@@ -299,6 +300,22 @@ mod tests {
         assert_eq!(t.get(100), 9999);
         assert_eq!(t.get(101), states[101]);
         assert_eq!(Section::Single(1).with(5, 1), Section::Single(1));
+    }
+
+    #[test]
+    fn decodes_per_block_biomes() {
+        // Two sections: stone with two biomes (1-bit palette over 16³ entries), then dirt.
+        let mut data = Vec::new();
+        for state in [1u8, 10] {
+            data.extend_from_slice(&4096i16.to_be_bytes());
+            data.extend_from_slice(&0i16.to_be_bytes());
+            data.extend_from_slice(&[0, state]);
+            data.extend_from_slice(&[1, 2, 0, 1]);
+            data.extend(std::iter::repeat_n(0xAAu8, 4096 / 64 * 8));
+        }
+        let chunk = Chunk::decode(&data, 2, 64, &SectionPool::new()).unwrap();
+        assert_eq!(*chunk.sections[0], Section::Single(1));
+        assert_eq!(*chunk.sections[1], Section::Single(10));
     }
 
     #[test]
