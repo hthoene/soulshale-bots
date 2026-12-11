@@ -364,6 +364,9 @@ cmd_yield() {
         sleep $step
         busy=0
         [ -n "$YIELD_DIR" ] && [ -e "$YIELD_DIR" ] && busy=1
+        # The real state: a thaw by hand must not leave the loop believing it froze.
+        frozen=0
+        [ "$(systemctl show -p FreezerState --value $SLICE)" = frozen ] && frozen=1
         if [ -n "$YIELD_UNIT" ]; then
             now=$(cpu_usec "$YIELD_UNIT")
             [ $(( (now - before) / (step * 10000) )) -ge "$YIELD_PERCENT" ] && busy=1
@@ -371,10 +374,9 @@ cmd_yield() {
         fi
         if [ $busy = 1 ]; then
             last_busy=$(date +%s)
-            [ $frozen = 1 ] || { set_frozen 1; frozen=1; }
+            [ $frozen = 1 ] || set_frozen 1
         elif [ $frozen = 1 ] && [ $(( $(date +%s) - last_busy )) -ge 120 ]; then
             set_frozen 0
-            frozen=0
         fi
     done
 }
