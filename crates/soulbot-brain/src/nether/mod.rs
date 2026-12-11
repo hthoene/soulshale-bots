@@ -426,6 +426,25 @@ impl Goal for NetherTrip {
         }
     }
 
+    /// Steps keep failing: at a frame, another place for it (a few times); otherwise the
+    /// trip ends.
+    fn give_up(&mut self, reason: &str, ctx: &mut Ctx<'_>) -> bool {
+        let Some(f) = self.frame.filter(|_| self.phase == Phase::Prepare) else {
+            return false;
+        };
+        if self.banned.len() >= 4 {
+            return false;
+        }
+        ctx.out.decide(format!(
+            "nether: giving up the frame at {} ({reason})",
+            f.origin
+        ));
+        self.banned.push(f.origin);
+        self.frame = None;
+        self.frame_fails = 0;
+        true
+    }
+
     fn keeps(&self, data: &GameData) -> Vec<u16> {
         let mut k: Vec<u16> = [
             "obsidian",

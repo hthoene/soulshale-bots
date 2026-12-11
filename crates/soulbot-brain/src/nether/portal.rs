@@ -2,8 +2,8 @@
 //!
 //! The frame is 4 wide and 5 high; the ten obsidian blocks a player needs, and cheap blocks
 //! in the corners (they only hold the blocks next to them). It stands on the ground; the bot
-//! builds the low part from the ground in front of it, pillars up in front of it for the
-//! sides and the top (a player's eyes do not see the top face of a block above them), comes
+//! builds the low part from the ground two blocks in front of it (not so close that its body
+//! is in the way of a block), pillars up there for the sides and the top (a player's eyes do not see the top face of a block above them), comes
 //! down again and lights the frame from the ground with flint and steel.
 
 use soulbot_net::out::Hand;
@@ -78,7 +78,8 @@ impl Frame {
 
     /// Where the bot stands to build and light it: in front of the second column.
     pub fn stand(&self) -> BlockPos {
-        self.cell(1, 0).offset(self.front.0, 0, self.front.1)
+        self.cell(1, 0)
+            .offset(2 * self.front.0, 0, 2 * self.front.1)
     }
 
     /// The inside of the frame (where the portal appears).
@@ -132,14 +133,18 @@ impl Frame {
                 }
             }
         }
+        // The row in front open (the view to the frame and the way in), the stand beyond it
+        // firm with room to pillar up.
+        let front_open = (0..4).all(|i| {
+            (0..5).all(|j| {
+                state(self.cell(i, j).offset(self.front.0, 0, self.front.1))
+                    .is_some_and(|s| s.collision_shape().is_empty() && s.fluid_state().is_empty())
+            })
+        });
         let stand = self.stand();
-        soulbot_path::can_stand(world, data, stand)
+        front_open
+            && soulbot_path::can_stand(world, data, stand)
             && (2..=4).all(|h| state(stand.offset(0, h, 0)).is_some_and(is_air))
-            && soulbot_path::can_stand(
-                world,
-                data,
-                self.cell(2, 0).offset(self.front.0, 0, self.front.1),
-            )
     }
 
     /// The nearest place for a frame within a few blocks of the bot, on its level or up to
@@ -254,7 +259,7 @@ mod tests {
             front: (-1, 0),
         };
         assert_eq!(f.cell(3, 4), BlockPos::new(10, 68, 13));
-        assert_eq!(f.stand(), BlockPos::new(9, 64, 11));
+        assert_eq!(f.stand(), BlockPos::new(8, 64, 11));
         assert_eq!(f.inside().count(), 6);
         let obsidian = ORDER.iter().filter(|o| o.2 == Cell::Obsidian).count();
         assert_eq!(u32::try_from(obsidian).ok(), Some(OBSIDIAN));
