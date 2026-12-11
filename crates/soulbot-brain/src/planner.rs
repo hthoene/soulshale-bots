@@ -239,8 +239,14 @@ impl Planner<'_, '_> {
             self.nearest_block(|s| blocks.binary_search(&s.block().0).is_ok())
         };
         // Without a block that always drops it, one that drops it now and then is broken
-        // until it does (gravel for flint, leaves for apples), like a player does.
-        let pos = found(&certain).or_else(|| found(&self.sources(item, false)))?;
+        // until it does (gravel for flint), like a player does; what can be crafted is
+        // crafted instead (sticks from planks, not from leaves).
+        let pos = found(&certain).or_else(|| {
+            if data.recipes_for(item).next().is_some() {
+                return None;
+            }
+            found(&self.sources(item, false))
+        })?;
         let state = soulbot_world::BlockView::state(self.ctx.world, pos)?;
         let tool = crate::util::best_tool(self.ctx.world, data, state);
         if !is_correct_tool(data, tool, state) {
@@ -483,10 +489,15 @@ impl Planner<'_, '_> {
                     .any(|d| d.item == item && d.certain)
             })
             .collect();
-        let target = self
-            .ctx
-            .world
-            .nearby_entities(32.0, |e| kinds.contains(&e.kind))
+        // Not into the water after a fish (or any animal swimming): the air runs out long
+        // before a sword catches it; a rod or an animal on land does better.
+        let world = self.ctx.world;
+        let swims = |p: [f64; 3]| {
+            soulbot_world::BlockView::state(world, BlockPos::containing(p[0], p[1], p[2]))
+                .is_some_and(|s| !s.fluid_state().is_empty())
+        };
+        let target = world
+            .nearby_entities(32.0, |e| kinds.contains(&e.kind) && !swims(e.pos))
             .first()
             .map(|e| e.id)?;
         Some(Box::new(Fight::new(target)))

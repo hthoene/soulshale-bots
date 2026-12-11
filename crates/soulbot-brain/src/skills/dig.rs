@@ -393,6 +393,11 @@ impl CollectDrops {
     }
 }
 
+/// Whether no path led to this place lately (an item there is left alone for a while).
+pub fn avoided(ctx: &Ctx<'_>, p: BlockPos) -> bool {
+    ctx.avoid.iter().any(|&(q, _)| q == p)
+}
+
 /// Whether the item is worth collecting: not thrown away by the bot lately, and it fits or
 /// is worth more than the cheapest junk.
 pub fn worth(ctx: &Ctx<'_>, stack: &soulbot_net::ItemStack) -> bool {
@@ -448,6 +453,11 @@ impl Skill for CollectDrops {
                     Status::Failed(e) => {
                         ctx.out.note(format!("cannot reach item: {e}"));
                         self.unreachable.push(*id);
+                        if let Some(e) = ctx.world.entities.get(id) {
+                            ctx.out
+                                .unreachable
+                                .push(BlockPos::containing(e.pos[0], e.pos[1], e.pos[2]));
+                        }
                     }
                     Status::Done => {}
                 }
@@ -460,7 +470,10 @@ impl Skill for CollectDrops {
             .entities
             .values()
             .filter(|e| e.item.is_some() || e.name() == "item")
-            .filter(|e| !self.unreachable.contains(&e.id))
+            .filter(|e| {
+                !self.unreachable.contains(&e.id)
+                    && !avoided(ctx, BlockPos::containing(e.pos[0], e.pos[1], e.pos[2]))
+            })
             .filter(|e| e.dist_sq(center) <= r * r)
             .filter(|e| match e.item.as_ref() {
                 Some(stack) => worth(ctx, stack),

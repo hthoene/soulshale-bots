@@ -133,6 +133,16 @@ impl Default for GoalRegistry {
         r.register("portal", "Walk into the nearest portal.", |_| {
             Ok(Box::new(Once::new("portal", UsePortal::default())))
         });
+        r.register(
+            "unstuck",
+            "Get out of a hole, pit or enclosed space (dig a staircase or pillar up, step away).",
+            |_| {
+                Ok(Box::new(Once::new(
+                    "unstuck",
+                    crate::skills::Unstuck::default(),
+                )))
+            },
+        );
         r.register("sleep", "Sleep in a bed until morning.", |_| {
             Ok(Box::new(Once::new("sleep", Sleep::default())))
         });
@@ -159,7 +169,7 @@ impl Default for GoalRegistry {
                 }))
             },
         );
-        r.register("chat", "Obey chat: '<name|bots> follow me|come here|stop|continue|get <item> [n]|craft <item> [n]|give me <item|all> [n]|mine <block> [n]|goto x y z|help'. {goal?}: worked on while no command runs.", |v| {
+        r.register("chat", "Obey chat: '<name|bots> follow me|come here|stop|continue|get <item> [n]|craft <item> [n]|give me <item|all> [n]|mine <block> [n]|goto x y z|help'. {goal?}: worked on while no command runs; {end?: true}: done or failed with that goal.", |v| {
             Ok(Box::new(crate::chat::ChatControl::new(v)?))
         });
         r.register(
@@ -232,6 +242,10 @@ pub fn parse_spec(text: &str) -> Result<Value, String> {
             None => json!({"type": kind}),
         },
         "gear" => json!({"type": kind, "tier": a.unwrap_or("iron")}),
+        "armour" => match a {
+            Some(m) => json!({"type": kind, "material": m}),
+            None => json!({"type": kind}),
+        },
         "food" => match a.and_then(|c| c.parse::<u64>().ok()) {
             Some(points) => json!({"type": kind, "points": points}),
             None => json!({"type": kind}),

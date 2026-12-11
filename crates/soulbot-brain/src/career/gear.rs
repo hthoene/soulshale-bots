@@ -21,6 +21,8 @@ const TORCHES: u32 = 16;
 const TORCHES_ENOUGH: u32 = 8;
 /// Ticks one piece may take before it is skipped for this round (smelting iron included).
 const PIECE_TICKS: u64 = 9600;
+/// Ticks one armour piece of the `armour` goal may take.
+const ARMOUR_PIECE_TICKS: u64 = 36_000;
 
 /// How far a bot gears up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -187,7 +189,10 @@ impl Skill for PutOn {
 
     fn tick(&mut self, ctx: &mut Ctx<'_>) -> Status {
         self.ticks += 1;
-        if self.ticks > 200 || !crate::skills::equip(ctx) {
+        if self.ticks > 200 {
+            return Status::Failed("the gear did not go on".to_owned());
+        }
+        if !crate::skills::equip(ctx) {
             return Status::Done;
         }
         Status::Running
@@ -207,9 +212,15 @@ struct Working {
 /// were skipped, so a later round tries them again.
 #[derive(Debug)]
 pub struct GearUp {
-    tier: Tier,
+    /// What is gathered, in order, and how the goal is called (`stone`, `leather armour`).
+    pieces: Vec<&'static str>,
+    label: String,
+    /// Ticks one piece may take before it is skipped for this round.
+    piece_ticks: u64,
     working: Option<Working>,
     skipped: Vec<&'static str>,
+    /// Why the last piece was skipped (named when the goal fails).
+    why: Option<String>,
     failures: u32,
     /// Put on what is carried before the first piece.
     put_on: bool,
@@ -217,10 +228,17 @@ pub struct GearUp {
 
 impl GearUp {
     pub fn new(tier: Tier) -> Self {
+        Self::of(tier.pieces(), tier.name().to_owned())
+    }
+
+    fn of(pieces: Vec<&'static str>, label: String) -> Self {
         Self {
-            tier,
+            pieces,
+            label,
+            piece_ticks: PIECE_TICKS,
             working: None,
             skipped: Vec::new(),
+            why: None,
             failures: 0,
             put_on: true,
         }
@@ -246,6 +264,7 @@ impl GearUp {
         ctx.out
             .note(format!("gear: skipping {piece} for now: {why}"));
         self.skipped.push(piece);
+        self.why = Some(format!("{piece}: {why}"));
         self.working = None;
         self.failures = 0;
     }
@@ -254,13 +273,8 @@ impl GearUp {
 impl Goal for GearUp {
     fn name(&self) -> String {
         match &self.working {
-            Some(w) => format!(
-                "gear up to {}: {} ({})",
-                self.tier.name(),
-                w.piece,
-                w.goal.name()
-            ),
-            None => format!("gear up to {}", self.tier.name()),
+            Some(w) => format!("gear up to {}: {} ({})", self.label, w.piece, w.goal.name()),
+            None => format!("gear up to {}", self.label),
         }
     }
 
@@ -271,15 +285,20 @@ impl Goal for GearUp {
         for _ in 0..4 {
             if self.working.is_none() {
                 let missing = self
-                    .tier
-                    .pieces()
-                    .into_iter()
+                    .pieces
+                    .iter()
+                    .copied()
                     .find(|p| !self.skipped.contains(p) && !world_has(ctx.world, p));
                 let Some(piece) = missing else {
                     return if self.skipped.is_empty() {
                         Plan::Done
                     } else {
-                        Plan::Failed(format!("could not get: {}", self.skipped.join(", ")))
+                        let why = self
+                            .why
+                            .as_deref()
+                            .map(|w| format!(" ({w})"))
+                            .unwrap_or_default();
+                        Plan::Failed(format!("could not get: {}{why}", self.skipped.join(", ")))
                     };
                 };
                 ctx.out.note(format!("gear: getting {piece}"));
@@ -294,7 +313,7 @@ impl Goal for GearUp {
             };
             let since = *w.since.get_or_insert(ctx.tick);
             let piece = w.piece;
-            if ctx.tick > since + PIECE_TICKS {
+            if ctx.tick > since + self.piece_ticks {
                 self.skip(piece, "took too long", ctx);
                 continue;
             }
@@ -326,6 +345,7 @@ impl Goal for GearUp {
             {
                 // Too many failed steps for one piece: the next round tries it again.
                 self.skipped.push(w.piece);
+                self.why = Some(format!("{}: 8 failed steps", w.piece));
                 self.failures = 0;
             }
         } else {
@@ -335,10 +355,9 @@ impl Goal for GearUp {
 
     fn keeps(&self, data: &GameData) -> Vec<u16> {
         let mut k: Vec<u16> = self
-            .tier
-            .pieces()
-            .into_iter()
-            .filter_map(soulbot_data::item)
+            .pieces
+            .iter()
+            .filter_map(|p| soulbot_data::item(p))
             .collect();
         if let Some(w) = &self.working {
             k.extend(w.goal.keeps(data));
@@ -347,6 +366,90 @@ impl Goal for GearUp {
     }
 
     fn progress(&self) -> Option<Value> {
-        Some(json!({"tier": self.tier.name(), "working": self.working.as_ref().map(|w| w.piece)}))
+        Some(json!({"tier": self.label, "working": self.working.as_ref().map(|w| w.piece)}))
+    }
+}
+
+/// A full set of armour, chestplate first (it protects most), each piece worn once it is
+/// there (`{pieces: n}`: the next `n` pieces not owned yet): `{material}` leather, iron or
+/// diamond; by default iron once the bot can mine iron (a
+/// stone pickaxe or better, or iron carried), leather before that.
+#[derive(Debug)]
+pub struct Armour {
+    material: Option<&'static str>,
+    /// Only this many of the pieces not owned yet (`{pieces}`).
+    pieces: Option<usize>,
+    inner: Option<GearUp>,
+}
+
+impl Armour {
+    pub fn from_spec(v: &Value) -> Result<Self, String> {
+        let material = match v.get("material").and_then(Value::as_str) {
+            None => None,
+            Some("leather") => Some("leather"),
+            Some("iron") => Some("iron"),
+            Some("diamond") => Some("diamond"),
+            Some(m) => {
+                return Err(format!(
+                    "unknown armour material {m} (leather, iron, diamond)"
+                ));
+            }
+        };
+        Ok(Self {
+            material,
+            pieces: v
+                .get("pieces")
+                .and_then(Value::as_u64)
+                .and_then(|n| usize::try_from(n).ok()),
+            inner: None,
+        })
+    }
+
+    fn gear(&mut self, world: &World) -> &mut GearUp {
+        let material = self.material.unwrap_or_else(|| {
+            let items = owned_items(world);
+            let iron = ["stone_pickaxe", "iron_ingot", "raw_iron"]
+                .iter()
+                .any(|p| has_piece(&items, 0, p));
+            if iron { "iron" } else { "leather" }
+        });
+        let limit = self.pieces;
+        self.inner.get_or_insert_with(|| {
+            let items = owned_items(world);
+            let pieces = ["chestplate", "leggings", "helmet", "boots"]
+                .iter()
+                .filter_map(|p| soulbot_data::item(&format!("{material}_{p}")))
+                .map(soulbot_data::item_name)
+                .filter(|p| limit.is_none() || !has_piece(&items, 0, p))
+                .take(limit.unwrap_or(4))
+                .collect();
+            // Eight leather is a herd of cows; eight iron a mine: a piece takes its time.
+            GearUp {
+                piece_ticks: ARMOUR_PIECE_TICKS,
+                ..GearUp::of(pieces, format!("{material} armour"))
+            }
+        })
+    }
+}
+
+impl Goal for Armour {
+    fn name(&self) -> String {
+        self.inner
+            .as_ref()
+            .map_or_else(|| "armour".to_owned(), GearUp::name)
+    }
+
+    fn next(&mut self, ctx: &mut Ctx<'_>) -> Plan {
+        self.gear(ctx.world).next(ctx)
+    }
+
+    fn finished(&mut self, skill: &str, status: &Status) {
+        if let Some(g) = self.inner.as_mut() {
+            g.finished(skill, status);
+        }
+    }
+
+    fn keeps(&self, data: &GameData) -> Vec<u16> {
+        self.inner.as_ref().map_or_else(Vec::new, |g| g.keeps(data))
     }
 }

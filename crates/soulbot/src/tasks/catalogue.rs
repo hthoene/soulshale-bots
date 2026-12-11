@@ -1,0 +1,241 @@
+//! The tasks of the rotation: realistic survival work, each with a time budget a slow but
+//! competent bot keeps (measured from the bots' own runs, with a wide margin).
+
+use serde_json::{Map, Value, json};
+use soulbot_trace::Rng;
+
+/// Game ticks per minute.
+const MINUTE: u64 = 1200;
+
+/// One kind of task.
+#[derive(Debug, Clone, Copy)]
+pub struct Task {
+    pub id: &'static str,
+    /// What the bot is told: a goal spec (`{"more": n}` on an `obtain` asks for `n` more
+    /// than the bot carries when the task starts).
+    pub goal: fn() -> Value,
+    /// Ticks the task may take.
+    pub budget: u64,
+    /// How often it is picked, relative to the others.
+    pub weight: u32,
+    pub when: When,
+}
+
+/// When a task can be given.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum When {
+    Always,
+    Night,
+    /// At night, carrying a bed.
+    NightWithBed,
+    /// A villager within sight.
+    Villager,
+    /// Not all four armour pieces worn yet.
+    ArmourMissing,
+}
+
+/// What the runner knows when it picks a task.
+#[derive(Debug, Default, Clone)]
+pub struct Situation {
+    pub night: bool,
+    pub bed: bool,
+    pub villager: bool,
+    pub armour_worn: u32,
+}
+
+impl When {
+    fn holds(self, s: &Situation) -> bool {
+        match self {
+            Self::Always => true,
+            Self::Night => s.night,
+            Self::NightWithBed => s.night && s.bed,
+            Self::Villager => s.villager,
+            Self::ArmourMissing => s.armour_worn < 4,
+        }
+    }
+}
+
+pub const TASKS: &[Task] = &[
+    Task {
+        id: "wood",
+        goal: || json!({"type": "obtain", "item": "stick", "more": 32}),
+        budget: 8 * MINUTE,
+        weight: 3,
+        when: When::Always,
+    },
+    Task {
+        id: "tools",
+        goal: || json!({"type": "obtain", "item": "stone_pickaxe", "more": 1}),
+        budget: 12 * MINUTE,
+        weight: 2,
+        when: When::Always,
+    },
+    Task {
+        id: "stone",
+        goal: || json!({"type": "obtain", "item": "cobblestone", "more": 32}),
+        budget: 12 * MINUTE,
+        weight: 2,
+        when: When::Always,
+    },
+    Task {
+        id: "coal",
+        goal: || json!({"type": "obtain", "item": "coal", "more": 8}),
+        budget: 20 * MINUTE,
+        weight: 2,
+        when: When::Always,
+    },
+    Task {
+        id: "iron",
+        goal: || json!({"type": "obtain", "item": "iron_ingot", "more": 3}),
+        budget: 45 * MINUTE,
+        weight: 3,
+        when: When::Always,
+    },
+    Task {
+        id: "smelt",
+        goal: || json!({"type": "obtain", "item": "charcoal", "more": 4}),
+        budget: 20 * MINUTE,
+        weight: 1,
+        when: When::Always,
+    },
+    Task {
+        id: "food",
+        goal: || json!({"type": "food", "points": 20}),
+        budget: 15 * MINUTE,
+        weight: 3,
+        when: When::Always,
+    },
+    Task {
+        id: "shelter",
+        goal: || json!({"type": "build", "shape": "hut", "block": "cobblestone", "size": 3}),
+        budget: 15 * MINUTE,
+        weight: 1,
+        when: When::Always,
+    },
+    Task {
+        id: "armour",
+        goal: || json!({"type": "armour", "pieces": 1}),
+        budget: 40 * MINUTE,
+        weight: 2,
+        when: When::ArmourMissing,
+    },
+    Task {
+        id: "travel",
+        goal: || json!({"type": "travel", "distance": 300}),
+        budget: 15 * MINUTE,
+        weight: 1,
+        when: When::Always,
+    },
+    Task {
+        id: "night-fight",
+        goal: || json!({"type": "kill", "entity": "zombie", "count": 1}),
+        budget: 6 * MINUTE,
+        weight: 4,
+        when: When::Night,
+    },
+    Task {
+        id: "sleep",
+        goal: || json!({"type": "sleep"}),
+        budget: 4 * MINUTE,
+        weight: 4,
+        when: When::NightWithBed,
+    },
+    Task {
+        id: "trade",
+        goal: || json!({"type": "trade", "item": "emerald", "count": 1}),
+        budget: 10 * MINUTE,
+        weight: 2,
+        when: When::Villager,
+    },
+];
+
+pub fn by_id(id: &str) -> Option<&'static Task> {
+    TASKS.iter().find(|t| t.id == id)
+}
+
+/// Picks the next task: seeded by the rotation's seed and index, weighted, among those whose
+/// condition holds, never the same as the last one when there is another; `only` limits the
+/// choice to these ids.
+pub fn pick(
+    seed: u64,
+    index: u64,
+    last: Option<&str>,
+    s: &Situation,
+    only: &[String],
+) -> Option<&'static Task> {
+    let allowed = |t: &&Task| only.is_empty() || only.iter().any(|o| o == t.id);
+    let mut open: Vec<&Task> = TASKS
+        .iter()
+        .filter(allowed)
+        .filter(|t| t.when.holds(s))
+        .collect();
+    if open.len() > 1 {
+        open.retain(|t| Some(t.id) != last);
+    }
+    let total: u64 = open.iter().map(|t| u64::from(t.weight)).sum();
+    if total == 0 {
+        return None;
+    }
+    let mut rng = Rng::new(seed ^ index.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+    let mut roll = rng.below(total);
+    for t in open {
+        let w = u64::from(t.weight);
+        if roll < w {
+            return Some(t);
+        }
+        roll -= w;
+    }
+    None
+}
+
+/// The goal of a task for a bot carrying `totals` (item name → count): `more` becomes an
+/// absolute `count`.
+pub fn goal_for(task: &Task, totals: &Map<String, Value>) -> Value {
+    let mut g = (task.goal)();
+    if let Some(more) = g.get("more").and_then(Value::as_u64) {
+        let have = g
+            .get("item")
+            .and_then(Value::as_str)
+            .and_then(|i| totals.get(i))
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        if let Value::Object(m) = &mut g {
+            m.remove("more");
+            m.insert("count".to_owned(), json!(have + more));
+        }
+    }
+    g
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn picks_are_seeded_and_respect_conditions() {
+        let day = Situation::default();
+        let a: Vec<_> = (0..20)
+            .filter_map(|i| pick(7, i, None, &day, &[]))
+            .map(|t| t.id)
+            .collect();
+        let b: Vec<_> = (0..20)
+            .filter_map(|i| pick(7, i, None, &day, &[]))
+            .map(|t| t.id)
+            .collect();
+        assert_eq!(a, b);
+        assert!(
+            !a.iter()
+                .any(|id| matches!(*id, "night-fight" | "sleep" | "trade"))
+        );
+        let t = pick(7, 3, Some("wood"), &day, &["wood".to_owned()]).map(|t| t.id);
+        assert_eq!(t, Some("wood"));
+    }
+
+    #[test]
+    fn more_becomes_a_count() {
+        let mut totals = Map::new();
+        totals.insert("stick".to_owned(), json!(5));
+        let g = goal_for(by_id("wood").unwrap(), &totals);
+        assert_eq!(g, json!({"type": "obtain", "item": "stick", "count": 37}));
+    }
+}

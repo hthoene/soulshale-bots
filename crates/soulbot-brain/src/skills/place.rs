@@ -112,6 +112,9 @@ pub struct PlaceNearby {
     place: Option<Place>,
     /// Where it ended up.
     pub placed: Option<BlockPos>,
+    /// No room here: a few steps away first (once).
+    room: Option<Box<GoTo>>,
+    moved: bool,
 }
 
 impl PlaceNearby {
@@ -120,6 +123,8 @@ impl PlaceNearby {
             item,
             place: None,
             placed: None,
+            room: None,
+            moved: false,
         }
     }
 
@@ -165,9 +170,29 @@ impl Skill for PlaceNearby {
         format!("place {}", soulbot_data::item_name(self.item))
     }
 
+    fn cancel(&mut self, ctx: &mut Ctx<'_>) {
+        if let Some(w) = self.room.as_mut() {
+            w.cancel(ctx);
+        }
+    }
+
     fn tick(&mut self, ctx: &mut Ctx<'_>) -> Status {
+        if let Some(walk) = self.room.as_mut() {
+            if walk.tick(ctx) == Status::Running {
+                return Status::Running;
+            }
+            self.room = None;
+        }
         if self.place.is_none() {
             let Some(spot) = Self::spot(ctx) else {
+                if !self.moved {
+                    // Nowhere to put it here (a tree top, a narrow shaft): a few steps away,
+                    // then look again.
+                    self.moved = true;
+                    let away = PathGoal::Away(ctx.world.feet(), 4.0);
+                    self.room = Some(Box::new(GoTo::new(away, "room")));
+                    return Status::Running;
+                }
                 return Status::Failed("no free spot nearby".to_owned());
             };
             self.place = Some(Place::new(spot, self.item));

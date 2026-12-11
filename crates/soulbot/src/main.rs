@@ -185,6 +185,46 @@ enum Cmd {
         #[arg(long)]
         reflexes: Option<String>,
     },
+    /// Task rotation: one bot gets one realistic survival task after the other (wood, tools,
+    /// iron, food, a shelter, armour, a night fight, …), each with a time budget; hangs are
+    /// detected, reported and recovered from. Results go to `tasks.jsonl` and `stuck.jsonl`.
+    Tasks {
+        #[command(flatten)]
+        server: ServerArgs,
+        #[arg(long, default_value = "Bot")]
+        name: String,
+        /// Seed of the rotation and the bot (default: from the name).
+        #[arg(long)]
+        seed: Option<u64>,
+        /// The server's name in the results (`vanilla` is the reference of comparisons).
+        #[arg(long, default_value = "soulshale")]
+        label: String,
+        /// Directory for the results and the rotation's state.
+        #[arg(long)]
+        out: PathBuf,
+        /// Only these task ids.
+        #[arg(long, value_delimiter = ',')]
+        only: Vec<String>,
+        /// Stop after this many tasks (default: run for ever).
+        #[arg(long)]
+        count: Option<u64>,
+        #[arg(long)]
+        tcp: Option<SocketAddr>,
+        #[arg(long)]
+        http: Option<SocketAddr>,
+    },
+    /// Summary of task rotations (one result directory per bot and server): per server and
+    /// task done/failed/timeout/stuck, median times, top hang causes, deviations from Vanilla.
+    TasksReport {
+        /// Result directories of `soulbot tasks`.
+        dirs: Vec<PathBuf>,
+        /// The last this many hours.
+        #[arg(long, default_value_t = 24)]
+        hours: u64,
+        /// Write `<date>.json` and `<date>.md` here instead of printing the Markdown.
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
     /// List the goal types.
     Goals,
 }
@@ -367,6 +407,8 @@ async fn run(cmd: Cmd) -> Result<(), String> {
             println!("{result}");
             Ok(())
         }
+        cmd @ Cmd::Tasks { .. } => run_tasks(cmd).await,
+        Cmd::TasksReport { dirs, hours, out } => tasks_report(&dirs, hours, out.as_deref()),
         Cmd::Goals => {
             for (name, help) in soulbot_brain::GoalRegistry::default().list() {
                 println!("{name:10} {help}");
@@ -374,6 +416,54 @@ async fn run(cmd: Cmd) -> Result<(), String> {
             Ok(())
         }
     }
+}
+
+async fn run_tasks(cmd: Cmd) -> Result<(), String> {
+    let Cmd::Tasks {
+        server,
+        name,
+        seed,
+        label,
+        out,
+        only,
+        count,
+        tcp,
+        http,
+    } = cmd
+    else {
+        return Ok(());
+    };
+    let fleet = fleet(&server)?;
+    listen(&fleet, tcp, http);
+    let spec = soulbot::tasks::TasksSpec {
+        seed: seed.unwrap_or_else(|| seed_of(&name)),
+        name,
+        label,
+        out,
+        only,
+        count,
+    };
+    soulbot::tasks::run(&fleet, &spec).await
+}
+
+fn tasks_report(dirs: &[PathBuf], hours: u64, out: Option<&std::path::Path>) -> Result<(), String> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let summary = soulbot::tasks::summary::summarize(dirs, now.saturating_sub(hours * 3600), now);
+    let md = soulbot::tasks::summary::markdown(&summary);
+    let Some(dir) = out else {
+        print!("{md}");
+        return Ok(());
+    };
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let date = soulbot::tasks::summary::date(now);
+    let json = serde_json::to_string_pretty(&summary).unwrap_or_default();
+    for (ext, text) in [("json", json), ("md", md)] {
+        let path = dir.join(format!("{date}.{ext}"));
+        std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+    }
+    Ok(())
 }
 
 /// Spawns the bots and prints their log until they are done (or forever).
