@@ -12,7 +12,7 @@ use soulbot_data::GameData;
 use crate::planner::{self, Next};
 use crate::skills::Explore;
 use crate::util;
-use crate::{Ctx, Goal, Plan};
+use crate::{Ctx, Goal, Plan, Status};
 
 /// At or below this food level a bot without food gets some first.
 pub const HUNGRY: i32 = 6;
@@ -95,6 +95,8 @@ pub struct GetFood {
     foods: Option<Vec<u16>>,
     /// Foods nothing in sight leads to, and when to try them again.
     unreachable: Vec<(u16, u64)>,
+    /// Steps that failed in a row.
+    in_row: u32,
 }
 
 impl GetFood {
@@ -103,6 +105,7 @@ impl GetFood {
             points: points.max(1),
             foods: None,
             unreachable: Vec::new(),
+            in_row: 0,
         }
     }
 }
@@ -116,6 +119,15 @@ impl Goal for GetFood {
         let have = food_points(ctx);
         if have >= self.points {
             return Plan::Done;
+        }
+        if self.in_row >= crate::goals::FAILED_IN_ROW {
+            // Nothing around here works out (out of reach, under water): another place.
+            ctx.out.note(format!(
+                "food: moving on after {} failed steps",
+                self.in_row
+            ));
+            self.in_row = 0;
+            return Plan::Skill(Box::new(Explore::surface(16, 1)));
         }
         let foods = self.foods.get_or_insert_with(|| candidates(ctx.data));
         self.unreachable.retain(|(_, until)| ctx.tick < *until);
@@ -143,6 +155,14 @@ impl Goal for GetFood {
         }
         // Nothing in sight leads to food: look around for animals, crops and bushes.
         Plan::Skill(Box::new(Explore::surface(48, 1)))
+    }
+
+    fn finished(&mut self, _skill: &str, status: &Status) {
+        if matches!(status, Status::Failed(_)) {
+            self.in_row += 1;
+        } else {
+            self.in_row = 0;
+        }
     }
 }
 

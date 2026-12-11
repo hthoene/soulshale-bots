@@ -482,6 +482,8 @@ pub struct Obtain {
     count: u32,
     /// The last failed step and how often it failed in a row.
     failing: Option<(String, u32)>,
+    /// Steps that failed in a row, whichever they were.
+    in_row: u32,
 }
 
 impl Obtain {
@@ -490,9 +492,14 @@ impl Obtain {
             item,
             count,
             failing: None,
+            in_row: 0,
         }
     }
 }
+
+/// Different steps that may fail in a row (one block after the other out of reach) before
+/// the bot moves somewhere else.
+pub const FAILED_IN_ROW: u32 = 4;
 
 impl Goal for Obtain {
     fn name(&self) -> String {
@@ -513,6 +520,13 @@ impl Goal for Obtain {
             self.failing = None;
             return Plan::Skill(Box::new(Explore::surface(8, 1)));
         }
+        if self.in_row >= FAILED_IN_ROW {
+            // Nothing around here works out (out of reach, under water): another place.
+            ctx.out
+                .note(format!("moving on after {} failed steps", self.in_row));
+            self.in_row = 0;
+            return Plan::Skill(Box::new(Explore::surface(16, 1)));
+        }
         match planner::next_step(ctx, self.item, self.count) {
             Next::Have => Plan::Done,
             Next::Do(s) => Plan::Skill(s),
@@ -529,12 +543,15 @@ impl Goal for Obtain {
     }
 
     fn finished(&mut self, skill: &str, status: &Status) {
-        match status {
-            Status::Failed(_) => match &mut self.failing {
+        if matches!(status, Status::Failed(_)) {
+            self.in_row += 1;
+            match &mut self.failing {
                 Some((s, n)) if s == skill => *n += 1,
                 _ => self.failing = Some((skill.to_owned(), 1)),
-            },
-            _ => self.failing = None,
+            }
+        } else {
+            self.failing = None;
+            self.in_row = 0;
         }
     }
 }
@@ -657,7 +674,13 @@ impl Goal for Kill {
             return Plan::Done;
         }
         let k = self.kind;
-        match ctx.world.nearby_entities(48.0, |e| e.kind == k).first() {
+        match ctx
+            .world
+            .nearby_entities(48.0, |e| {
+                e.kind == k && !crate::skills::avoided_mob(ctx, e.id)
+            })
+            .first()
+        {
             // A calm mob the bot cannot beat with what it carries is left alone (attacking a
             // neutral one only turns it on the bot); one that attacks is fought anyway.
             Some(e)

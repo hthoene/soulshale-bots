@@ -41,7 +41,7 @@ A goal is what a bot works on until it is done. On the command line it has a sho
 | `follow` | `follow:Alex` | Keeps close to a player. |
 | `career` | `career` | The default of `soulbot run`: gears up like a player (stone tools, then iron tools, a shield, full iron armour worn, torches, food, a bed), then works through a weighted catalogue of goals whose prerequisites hold: travelling far, mining coal, iron and diamonds, hunting, farming, a shelter, trading, breeding, fishing, an enchanting table and enchanting, preparing for and entering the Nether (only with iron gear, food and a lit portal in sight), crafting useful things, putting bulk blocks into a chest when the inventory is full. Seeded by the bot's seed (the same seed makes the same choices); about one bot in five starts with another goal than gear. Progress survives restarts; `status` shows the plan (`plan`: the step, the observed facts it was chosen on, what is done or failed). Any explicit goal replaces it. |
 | `gear` | `gear:iron` | Gears up to a tier (`stone`, `iron`, `diamond`); a better tier of a piece counts. |
-| `armour` | `armour`, `{"type":"armour","material":"leather","pieces":1}` | Makes or finds a set of armour and wears it, chestplate first: iron once it can mine iron, leather before (`material` chooses); `pieces` only the next pieces not owned yet. Any goal puts on better armour and a shield the bot picks up or makes on the way. |
+| `armour` | `armour`, `{"type":"armour","material":"leather","pieces":1}` | Makes or finds a set of armour and wears it, chestplate first; a weapon first when it has none. The material is what is at hand: leather when it carries enough or cows are in sight, else iron; when that does not work out, the other one (`material` chooses). `pieces` only the next pieces not owned yet: the ones the carried material makes, else the cheapest. Any goal puts on better armour and a shield the bot picks up or makes on the way. |
 | `unstuck` | `unstuck` | Gets out of a hole, pit or enclosed space (a staircase or pillar up, then a few steps away). |
 | `travel` | `travel:600` | Travels that many blocks from where it starts along one heading (`heading` in degrees, default seeded), turning aside where blocked. |
 | `explore` | `explore` | Explores on and on along a seeded heading that drifts slowly: new chunks and biomes instead of circles. |
@@ -112,7 +112,7 @@ soulbot ctl      break_block bot=Bot x=10 y=64 z=-3   # any method of the API
 soulbot compare  --a host:25565 --b host:25566 --goal obtain:iron_ingot:1 --ticks 2400
 soulbot diff     a.jsonl b.jsonl
 soulbot arena    --server host:port --runs 3      # fight test, see Combat
-soulbot tasks    --server host:port --name Bot --out DIR [--label soulshale]  # task rotation
+soulbot tasks    --server host:port --name Bot --out DIR [--label soulshale] [--verbose]  # task rotation
 soulbot tasks-report DIR... [--hours 24] [--out REPORTS]
 soulbot goals
 ```
@@ -273,8 +273,10 @@ click at Vanilla's reach (3 blocks), no packets a Vanilla client would not send.
 - **Health**: below 4 hearts it runs from mobs it can outrun (clearly slower than a sprint by
   their Vanilla walking speed, not climbing or teleporting) until it has healed (eating
   while hurt keeps natural regeneration going) and fights back when cornered or when a mob
-  it cannot outrun (a spider) is close; armoured with a shield it does not run at all
-  (running only gives the mobs free hits from behind) and fights on behind the shield.
+  it cannot outrun (a spider) is close; it only starts running where there is somewhere to
+  go (open ground, cover, a dead end), not in a closed place; armoured with a shield it does
+  not run at all (running only gives the mobs free hits from behind) and fights on behind
+  the shield.
   Hurt in a long fight, it eats in a lull, when no melee mob can reach it before the meal
   is done; hurt at all, it keeps the food bar at 18 or more, where natural regeneration
   works.
@@ -386,6 +388,7 @@ first it plans the task again, then it gets out of where it is (`unstuck` goal),
 gives the task up. Each ended task is a line in `tasks.jsonl` (result `done`, `failed`,
 `timeout`, `stuck` or `trivial`, seconds, deaths, hangs); `state.json` lets a restarted
 runner go on with the same task. Players can still give chat commands while a task runs.
+`--verbose` also prints the bot's decisions and notes, to see why a task failed.
 
 Run the same rotation (same bot name and seed) on two servers with the same world, one of them
 labelled `vanilla`, and `soulbot tasks-report` compares them: per server and task how often

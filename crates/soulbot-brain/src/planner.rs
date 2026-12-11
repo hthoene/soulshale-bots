@@ -340,6 +340,9 @@ impl Planner<'_, '_> {
         'recipes: for r in recipes {
             let per = u32::from(r.count).max(1);
             let crafts = (count.saturating_sub(have)).div_ceil(per).max(1);
+            // Every missing ingredient must have a way before the first one is gathered (no
+            // bowl for a soup whose beetroots are nowhere).
+            let mut first: Option<Box<dyn Skill>> = None;
             for (ing, n) in r.ingredient_counts() {
                 let need = n * crafts;
                 let got = self.have_any(&ing);
@@ -354,7 +357,9 @@ impl Planner<'_, '_> {
                     continue 'recipes;
                 }
                 match self.obtain(alt, self.have(alt) + need - got, depth + 1) {
-                    Next::Do(s) => return Some(s),
+                    Next::Do(s) => {
+                        first.get_or_insert(s);
+                    }
                     Next::Have => {}
                     Next::Impossible(_) => continue 'recipes,
                 }
@@ -366,13 +371,15 @@ impl Planner<'_, '_> {
                         continue;
                     }
                     match self.obtain(table, 1, depth + 1) {
-                        Next::Do(s) => return Some(s),
+                        Next::Do(s) => {
+                            first.get_or_insert(s);
+                        }
                         Next::Have => {}
                         Next::Impossible(_) => continue,
                     }
                 }
             }
-            return Some(Box::new(Craft::new(r, crafts)));
+            return Some(first.unwrap_or_else(|| Box::new(Craft::new(r, crafts))));
         }
         None
     }
@@ -401,6 +408,8 @@ impl Planner<'_, '_> {
             else {
                 continue;
             };
+            // Input, fuel and furnace must all have a way before the first is gathered.
+            let mut first: Option<Box<dyn Skill>> = None;
             let got = self.have_any(input);
             if got < need {
                 if !deep {
@@ -408,7 +417,9 @@ impl Planner<'_, '_> {
                 }
                 let alt = self.choose(input);
                 match self.obtain(alt, self.have(alt) + need - got, depth + 1) {
-                    Next::Do(s) => return Some(s),
+                    Next::Do(s) => {
+                        first.get_or_insert(s);
+                    }
                     Next::Have => {}
                     Next::Impossible(_) => continue 'recipes,
                 }
@@ -434,7 +445,9 @@ impl Planner<'_, '_> {
                 let per = burn_ticks(data, fuel).max(1);
                 let more = (burn_needed - burn_have).div_ceil(per);
                 match self.obtain(fuel, self.have(fuel) + more, depth + 1) {
-                    Next::Do(s) => return Some(s),
+                    Next::Do(s) => {
+                        first.get_or_insert(s);
+                    }
                     Next::Have => {}
                     Next::Impossible(_) => continue,
                 }
@@ -446,13 +459,15 @@ impl Planner<'_, '_> {
                         continue;
                     }
                     match self.obtain(furnace, 1, depth + 1) {
-                        Next::Do(s) => return Some(s),
+                        Next::Do(s) => {
+                            first.get_or_insert(s);
+                        }
                         Next::Have => {}
                         Next::Impossible(_) => continue,
                     }
                 }
             }
-            return Some(Box::new(Smelt::new(r, need)));
+            return Some(first.unwrap_or_else(|| Box::new(Smelt::new(r, need))));
         }
         None
     }
@@ -497,7 +512,11 @@ impl Planner<'_, '_> {
                 .is_some_and(|s| !s.fluid_state().is_empty())
         };
         let target = world
-            .nearby_entities(32.0, |e| kinds.contains(&e.kind) && !swims(e.pos))
+            .nearby_entities(32.0, |e| {
+                kinds.contains(&e.kind)
+                    && !swims(e.pos)
+                    && !crate::skills::avoided_mob(self.ctx, e.id)
+            })
             .first()
             .map(|e| e.id)?;
         Some(Box::new(Fight::new(target)))

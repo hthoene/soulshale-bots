@@ -158,6 +158,10 @@ pub struct Fight {
     aim_wait: u32,
     /// Holds its spot (a dead end): hits what comes into reach, never steps out.
     hold: bool,
+    /// A hunt: the closest the bot got to the target, and when it last got closer or could
+    /// hit it.
+    closest: f64,
+    closer_at: u64,
 }
 
 impl Fight {
@@ -195,6 +199,8 @@ impl Fight {
             react_at: None,
             aim_wait: 0,
             hold: false,
+            closest: f64::MAX,
+            closer_at: 0,
         }
     }
 
@@ -351,9 +357,16 @@ fn line_clear(world: &World, from: [f64; 3], to: [f64; 3]) -> bool {
     })
 }
 
+/// Ticks a hunt may go on without getting closer to its target or in reach of it.
+const HUNT_STALL_TICKS: u64 = 300;
+
 impl Skill for Fight {
     fn name(&self) -> String {
         format!("fight {}", self.target)
+    }
+
+    fn target_mob(&self) -> Option<i32> {
+        (!self.defend).then_some(self.target)
     }
 
     fn tick(&mut self, ctx: &mut Ctx<'_>) -> Status {
@@ -382,6 +395,16 @@ impl Skill for Fight {
         }
         let target = target.clone();
         let seen = self.see(ctx, &target);
+        if !self.defend {
+            if seen.hittable || seen.dist + 0.5 < self.closest || self.closer_at == 0 {
+                self.closest = self.closest.min(seen.dist);
+                self.closer_at = ctx.tick;
+            } else if ctx.tick > self.closer_at + HUNT_STALL_TICKS {
+                // Behind a fence, across water, up a cliff: a player takes another one.
+                self.release(ctx);
+                return Status::Failed("cannot get to the target".to_owned());
+            }
+        }
         if seen.swelling && seen.dist < 7.5 && self.perch.is_none() {
             // A hissing creeper: get out of its reach (the creeper reflex does it too).
             self.release(ctx);

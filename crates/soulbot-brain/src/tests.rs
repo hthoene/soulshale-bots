@@ -40,6 +40,7 @@ fn plan(world: &World, want: &str, count: u32) -> Next {
         out: &mut out,
         keep: &[],
         avoid: &[],
+        avoid_mobs: &[],
         head: None,
     };
     next_step(&ctx, item(want), count)
@@ -217,6 +218,7 @@ fn with_ctx<R>(
         out: &mut out,
         keep: &[],
         avoid,
+        avoid_mobs: &[],
         head: None,
     };
     f(&mut ctx)
@@ -296,6 +298,7 @@ fn a_short_explore_leg_walks_off() {
             out: &mut out,
             keep: &[],
             avoid: &[],
+            avoid_mobs: &[],
             head: None,
         };
         let mut e = Explore::surface(8, 1);
@@ -400,4 +403,52 @@ fn chance_drops_are_mined_when_nothing_drops_them_for_sure() {
         panic!("expected a step, got {flint:?}")
     };
     assert_eq!(s.target(), Some(BlockPos::new(3, 65, 0)));
+}
+
+#[test]
+fn planner_leaves_blocks_under_water() {
+    // A pool over the stone around the bot, dry stone only at the edge (x = -8).
+    let mut blocks: Vec<_> = ground(64)
+        .into_iter()
+        .filter(|(p, _)| p.y == 64 && (p.x != 0 || p.z != 0))
+        .collect();
+    for x in -7..8 {
+        for z in -8..8 {
+            if x != 0 || z != 0 {
+                blocks.push((BlockPos::new(x, 65, z), "water"));
+            }
+        }
+    }
+    blocks.push((BlockPos::new(0, 65, 0), "oak_planks"));
+    let mut w = air_world(&blocks);
+    w.inventory
+        .set(slot::HOTBAR, ItemStack::new(item("wooden_pickaxe"), 1));
+    let body = body_at(&mut w, [0.5, 66.0, 0.5]);
+    let next = with_ctx(&w, &body, 1, &[], |ctx| {
+        next_step(ctx, item("cobblestone"), 1)
+    });
+    let Next::Do(s) = next else {
+        panic!("expected a step, got {next:?}")
+    };
+    let target = s.target().expect("mining a block");
+    assert_eq!(target.x, -8, "{target:?} is under water");
+}
+
+#[test]
+fn a_recipe_is_only_started_when_every_ingredient_has_a_way() {
+    // Logs for the bowl, but no beetroots anywhere: no soup, so no bowl either.
+    let mut blocks = ground(64);
+    for y in 65..69 {
+        blocks.push((BlockPos::new(3, y, 3), "oak_log"));
+    }
+    let mut w = air_world(&blocks);
+    let body = body_at(&mut w, [0.5, 65.0, 0.5]);
+    let soup = with_ctx(&w, &body, 1, &[], |ctx| {
+        crate::planner::probe(ctx, item("beetroot_soup"), 1)
+    });
+    assert!(matches!(soup, Next::Impossible(_)), "{soup:?}");
+    let bowl = with_ctx(&w, &body, 1, &[], |ctx| {
+        crate::planner::probe(ctx, item("bowl"), 1)
+    });
+    assert!(matches!(bowl, Next::Do(_)), "{bowl:?}");
 }

@@ -41,7 +41,7 @@ pub fn register(r: &mut GoalRegistry) {
     );
     r.register(
         "armour",
-        "Make or find a full set of armour and wear it: {material?: leather|iron|diamond} (default iron once iron can be mined, leather before), {pieces?: n} only the next n pieces not owned yet.",
+        "Make or find a full set of armour and wear it, a weapon first: {material?: leather|iron|diamond} (default what is at hand: leather carried or cows in sight, else iron; the other one when that fails), {pieces?: n} only the next n pieces not owned yet (what the carried material makes, else the cheapest).",
         |v| Ok(Box::new(Armour::from_spec(v)?)),
     );
     r.register(

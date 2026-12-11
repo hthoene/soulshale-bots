@@ -21,8 +21,9 @@ const TORCHES: u32 = 16;
 const TORCHES_ENOUGH: u32 = 8;
 /// Ticks one piece may take before it is skipped for this round (smelting iron included).
 const PIECE_TICKS: u64 = 9600;
-/// Ticks one armour piece of the `armour` goal may take.
-const ARMOUR_PIECE_TICKS: u64 = 36_000;
+/// Ticks one armour piece of the `armour` goal may take (time is left for the other
+/// material).
+const ARMOUR_PIECE_TICKS: u64 = 24_000;
 
 /// How far a bot gears up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -371,15 +372,41 @@ impl Goal for GearUp {
 }
 
 /// A full set of armour, chestplate first (it protects most), each piece worn once it is
-/// there (`{pieces: n}`: the next `n` pieces not owned yet): `{material}` leather, iron or
-/// diamond; by default iron once the bot can mine iron (a
-/// stone pickaxe or better, or iron carried), leather before that.
+/// there (`{pieces: n}`: the next `n` pieces not owned yet, the ones the carried material
+/// makes first, else the cheapest): `{material}` leather, iron or diamond; by default the
+/// material at hand: leather carried or cows in sight, else iron (from a pickaxe on up),
+/// and the other one when the first does not work out.
 #[derive(Debug)]
 pub struct Armour {
     material: Option<&'static str>,
     /// Only this many of the pieces not owned yet (`{pieces}`).
     pieces: Option<usize>,
     inner: Option<GearUp>,
+    /// Materials tried already (a set that failed falls back to the next one).
+    tried: Vec<&'static str>,
+    /// A weapon first when the bot has none (hunting for leather, the nights on the way),
+    /// until that is settled.
+    weapon: Option<GearUp>,
+    armed: bool,
+}
+
+/// The armour pieces, best protection first.
+const ARMOUR_PIECES: [&str; 4] = ["chestplate", "leggings", "helmet", "boots"];
+
+/// The item an armour material is made of.
+fn material_item(material: &str) -> &'static str {
+    match material {
+        "leather" => "leather",
+        "diamond" => "diamond",
+        _ => "iron_ingot",
+    }
+}
+
+/// How many of the material a piece takes (from its recipe).
+fn piece_cost(data: &GameData, piece: u16) -> u32 {
+    data.recipes_for(piece).next().map_or(u32::MAX, |r| {
+        r.ingredient_counts().iter().map(|(_, n)| n).sum()
+    })
 }
 
 impl Armour {
@@ -402,33 +429,78 @@ impl Armour {
                 .and_then(Value::as_u64)
                 .and_then(|n| usize::try_from(n).ok()),
             inner: None,
+            tried: Vec::new(),
+            weapon: None,
+            armed: false,
         })
     }
 
-    fn gear(&mut self, world: &World) -> &mut GearUp {
-        let material = self.material.unwrap_or_else(|| {
-            let items = owned_items(world);
-            let iron = ["stone_pickaxe", "iron_ingot", "raw_iron"]
-                .iter()
-                .any(|p| has_piece(&items, 0, p));
-            if iron { "iron" } else { "leather" }
+    /// The material to use: what is carried (enough for a piece), leather with animals that
+    /// drop it in sight, iron with a pickaxe that mines it; one not tried yet.
+    fn choose_material(&self, ctx: &Ctx<'_>) -> Option<&'static str> {
+        if let Some(m) = self.material {
+            return (!self.tried.contains(&m)).then_some(m);
+        }
+        let items = owned_items(ctx.world);
+        let iron = count_of(&items, "iron_ingot") + count_of(&items, "raw_iron");
+        let leather = count_of(&items, "leather");
+        let animals = soulbot_data::item("leather").is_some_and(|l| {
+            let kinds: Vec<u16> = ctx.data.entities_dropping(l).collect();
+            !ctx.world
+                .nearby_entities(32.0, |e| {
+                    kinds.contains(&e.kind) && !crate::skills::avoided_mob(ctx, e.id)
+                })
+                .is_empty()
         });
-        let limit = self.pieces;
-        self.inner.get_or_insert_with(|| {
-            let items = owned_items(world);
-            let pieces = ["chestplate", "leggings", "helmet", "boots"]
-                .iter()
-                .filter_map(|p| soulbot_data::item(&format!("{material}_{p}")))
-                .map(soulbot_data::item_name)
-                .filter(|p| limit.is_none() || !has_piece(&items, 0, p))
-                .take(limit.unwrap_or(4))
-                .collect();
+        // Cows in sight are the quicker way; without them, stone and iron are everywhere.
+        let order = if leather >= 4 || (animals && iron < 4) {
+            ["leather", "iron"]
+        } else {
+            ["iron", "leather"]
+        };
+        order.into_iter().find(|m| !self.tried.contains(m))
+    }
+
+    /// The pieces of `material` to get, in order.
+    fn pieces_of(&self, ctx: &Ctx<'_>, material: &str) -> Vec<&'static str> {
+        let items = owned_items(ctx.world);
+        let mut pieces: Vec<(&'static str, u32)> = ARMOUR_PIECES
+            .iter()
+            .filter_map(|p| soulbot_data::item(&format!("{material}_{p}")))
+            .map(|i| (soulbot_data::item_name(i), piece_cost(ctx.data, i)))
+            .filter(|(p, _)| self.pieces.is_none() || !has_piece(&items, 0, p))
+            .collect();
+        if self.pieces.is_some() {
+            // A few pieces: what the carried material makes (the best of those), else the
+            // cheapest first, so the goal is met soon.
+            let have = count_of(&items, material_item(material));
+            pieces.sort_by_key(|&(_, cost)| {
+                if cost <= have {
+                    (0, u32::MAX - cost)
+                } else {
+                    (1, cost)
+                }
+            });
+        }
+        pieces
+            .into_iter()
+            .map(|(p, _)| p)
+            .take(self.pieces.unwrap_or(4))
+            .collect()
+    }
+
+    fn gear(&mut self, ctx: &Ctx<'_>) -> Option<&mut GearUp> {
+        if self.inner.is_none() {
+            let material = self.choose_material(ctx)?;
+            self.tried.push(material);
+            let pieces = self.pieces_of(ctx, material);
             // Eight leather is a herd of cows; eight iron a mine: a piece takes its time.
-            GearUp {
+            self.inner = Some(GearUp {
                 piece_ticks: ARMOUR_PIECE_TICKS,
                 ..GearUp::of(pieces, format!("{material} armour"))
-            }
-        })
+            });
+        }
+        self.inner.as_mut()
     }
 }
 
@@ -440,11 +512,48 @@ impl Goal for Armour {
     }
 
     fn next(&mut self, ctx: &mut Ctx<'_>) -> Plan {
-        self.gear(ctx.world).next(ctx)
+        if !self.armed {
+            let items = owned_items(ctx.world);
+            self.armed = ["wooden_sword", "wooden_axe"]
+                .iter()
+                .any(|p| has_piece(&items, 0, p));
+            if !self.armed {
+                let piece = if has_piece(&items, 0, "stone_pickaxe") {
+                    "stone_sword"
+                } else {
+                    "wooden_sword"
+                };
+                let g = self
+                    .weapon
+                    .get_or_insert_with(|| GearUp::of(vec![piece], "a weapon".to_owned()));
+                match g.next(ctx) {
+                    Plan::Done | Plan::Failed(_) => {
+                        self.armed = true;
+                        self.weapon = None;
+                    }
+                    other => return other,
+                }
+            }
+        }
+        let Some(gear) = self.gear(ctx) else {
+            return Plan::Failed("no armour material left to try".to_owned());
+        };
+        match gear.next(ctx) {
+            Plan::Failed(why) if self.material.is_none() && self.tried.len() < 2 => {
+                // The material did not work out here: the other one.
+                ctx.out
+                    .note(format!("armour: {why}; trying another material"));
+                self.inner = None;
+                Plan::Wait
+            }
+            other => other,
+        }
     }
 
     fn finished(&mut self, skill: &str, status: &Status) {
-        if let Some(g) = self.inner.as_mut() {
+        if let Some(g) = self.weapon.as_mut() {
+            g.finished(skill, status);
+        } else if let Some(g) = self.inner.as_mut() {
             g.finished(skill, status);
         }
     }

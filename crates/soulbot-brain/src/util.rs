@@ -79,8 +79,8 @@ pub fn path_options(world: &World, keep: &[u16], dig: bool, place: bool) -> Opti
     }
 }
 
-/// The nearest of the blocks matching `pred` within `radius`, without the ones the bot
-/// failed to get to lately ([`Ctx::avoid`]).
+/// The easiest to get to of the blocks matching `pred` within `radius` (near, not far below,
+/// not under water), without the ones the bot failed to get to lately ([`Ctx::avoid`]).
 pub fn nearest_block(
     ctx: &Ctx<'_>,
     radius: i32,
@@ -91,11 +91,62 @@ pub fn nearest_block(
             .iter()
             .any(|(q, until)| q == p && ctx.tick < *until)
     };
+    // Under water or lava (a fluid up to three blocks above it, or beside it and above that): a
+    // player does not dive to the bottom of a lake for a block that is on land too.
+    let water = |p: BlockPos| {
+        soulbot_world::BlockView::state(ctx.world, p).is_some_and(|s| !s.fluid_state().is_empty())
+    };
+    let submerged = |p: &BlockPos| {
+        // Digging down to it would let the water in.
+        (1..=3).any(|d| water(p.offset(0, d, 0)))
+            || [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|&(x, z)| {
+                let side = p.offset(x, 0, z);
+                water(side) && water(side.up())
+            })
+    };
+    // Like a player: one at hand before one far below (no digging forty blocks down for a
+    // log when a tree stands a little farther away).
+    let feet = ctx.world.feet();
+    let cost = |p: &BlockPos| {
+        let (dx, dy, dz) = (
+            f64::from(p.x - feet.x),
+            f64::from(p.y - feet.y),
+            f64::from(p.z - feet.z),
+        );
+        let climb = if dy < -2.0 {
+            3.0 * (-dy - 2.0)
+        } else if dy > 3.0 {
+            1.5 * (dy - 3.0)
+        } else {
+            0.0
+        };
+        // A block with no open face is dug out first.
+        let buried = [
+            (0, 1, 0),
+            (0, -1, 0),
+            (1, 0, 0),
+            (-1, 0, 0),
+            (0, 0, 1),
+            (0, 0, -1),
+        ]
+        .iter()
+        .all(|&(x, y, z)| {
+            soulbot_world::BlockView::state(ctx.world, p.offset(x, y, z))
+                .is_none_or(|s| !s.collision_shape().is_empty())
+        });
+        dx.hypot(dz) + dy.abs() + climb + if buried { BURIED_COST } else { 0.0 }
+    };
     ctx.world
-        .find_blocks(ctx.world.feet(), radius, 1 + ctx.avoid.len(), pred)
+        .find_blocks(feet, radius, CANDIDATES + ctx.avoid.len(), pred)
         .into_iter()
-        .find(|p| !avoided(p))
+        .filter(|p| !avoided(p) && !submerged(p))
+        .min_by(|a, b| cost(a).total_cmp(&cost(b)))
 }
+
+/// The nearest blocks compared for the one that is easiest to get to.
+const CANDIDATES: usize = 512;
+/// Extra blocks of distance a buried block counts (it has to be dug out first).
+const BURIED_COST: f64 = 6.0;
 
 /// Centre of a block.
 pub fn center(pos: BlockPos) -> [f64; 3] {
