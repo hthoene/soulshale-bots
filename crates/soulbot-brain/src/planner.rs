@@ -291,7 +291,7 @@ impl Planner<'_, '_> {
             });
             let visible = data
                 .recipes_for(a)
-                .flat_map(|r| r.ingredient_counts())
+                .flat_map(soulbot_data::Recipe::ingredient_counts)
                 .flat_map(|(i, _)| i.0)
                 .chain(std::iter::once(a))
                 .any(|src| {

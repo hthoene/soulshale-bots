@@ -52,12 +52,11 @@ impl Target {
     /// How far the bot still is: horizontal distance, or for a direction how far it is
     /// behind along it (smaller is better in both cases).
     fn remaining(self, from: [f64; 3]) -> f64 {
-        match self {
-            Target::Direction(d) => -(from[0] * d[0] + from[2] * d[1]),
-            _ => {
-                let c = self.center(from);
-                (c[0] - from[0]).hypot(c[1] - from[2])
-            }
+        if let Target::Direction(d) = self {
+            -(from[0] * d[0] + from[2] * d[1])
+        } else {
+            let c = self.center(from);
+            (c[0] - from[0]).hypot(c[1] - from[2])
         }
     }
 }
@@ -110,6 +109,7 @@ impl Follow {
     }
 
     /// Ends (done) once the bot is close to the player.
+    #[must_use]
     pub fn until_close(mut self) -> Self {
         self.until_close = true;
         self

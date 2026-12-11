@@ -426,7 +426,7 @@ impl Bot {
                 return Ok(());
             }
             Event::ChunkBatchFinished => {
-                self.conn.queue_body(&out::chunk_batch_received(64.0).0)?
+                self.conn.queue_body(&out::chunk_batch_received(64.0).0)?;
             }
             Event::EntityMotion { id, velocity } if *id == self.world.player.entity_id => {
                 self.body.velocity = *velocity;
@@ -787,6 +787,10 @@ impl Bot {
             return;
         }
         let p = self.body.pos;
+        #[allow(
+            clippy::cast_possible_truncation,
+            reason = "positions in thousandths of a block fit i64 by far"
+        )]
         let thousandths = |v: f64| (v * 1000.0).round() as i64;
         let r = TickRecord {
             t: self.tick,

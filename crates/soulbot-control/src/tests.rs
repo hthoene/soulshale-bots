@@ -9,11 +9,15 @@ use crate::{Backend, event_matches, mcp, tools};
 struct Echo(broadcast::Sender<Arc<Value>>);
 
 impl Backend for Echo {
-    async fn call(&self, method: &str, params: Value) -> Result<Value, String> {
-        match method {
+    fn call(
+        &self,
+        method: &str,
+        params: Value,
+    ) -> impl Future<Output = Result<Value, String>> + Send {
+        std::future::ready(match method {
             "fail" => Err("nope".into()),
             _ => Ok(json!({"method": method, "params": params})),
-        }
+        })
     }
 
     fn subscribe(&self) -> broadcast::Receiver<Arc<Value>> {

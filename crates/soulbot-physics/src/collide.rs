@@ -23,6 +23,7 @@ impl Aabb {
         }
     }
 
+    #[must_use]
     pub fn moved(&self, dx: f64, dy: f64, dz: f64) -> Self {
         Self {
             min: [self.min[0] + dx, self.min[1] + dy, self.min[2] + dz],
@@ -30,6 +31,7 @@ impl Aabb {
         }
     }
 
+    #[must_use]
     pub fn deflate(&self, d: f64) -> Self {
         Self {
             min: self.min.map(|v| v + d),
@@ -38,6 +40,7 @@ impl Aabb {
     }
 
     /// Grown towards a movement.
+    #[must_use]
     pub fn expand_towards(&self, d: [f64; 3]) -> Self {
         let mut out = *self;
         for (a, &v) in d.iter().enumerate() {

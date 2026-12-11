@@ -11,10 +11,14 @@ pub struct Tool {
 }
 
 fn tool(name: &'static str, description: &'static str, props: Value, required: &[&str]) -> Tool {
+    // Keys in the order type, properties, required (the map keeps insertion order).
+    let mut schema = json!({"type": "object"});
+    schema["properties"] = props;
+    schema["required"] = json!(required);
     Tool {
         name,
         description,
-        schema: json!({"type": "object", "properties": props, "required": required}),
+        schema,
     }
 }
 

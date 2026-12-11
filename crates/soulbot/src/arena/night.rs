@@ -86,8 +86,13 @@ pub async fn run(fleet: &Arc<Fleet>, spec: &ArenaSpec) -> Result<Value, String> 
             println!("{line}");
             runs.push(n);
         }
+        #[allow(clippy::cast_precision_loss, reason = "a handful of runs")]
         let k = runs.len().max(1) as f64;
         let mean = |f: &dyn Fn(&Night) -> f64| round(runs.iter().map(f).sum::<f64>() / k);
+        #[allow(
+            clippy::cast_precision_loss,
+            reason = "waves and mined blocks per night are small"
+        )]
         rows.push(json!({
             "gear": gear,
             "runs": runs.len(),
@@ -104,6 +109,10 @@ pub async fn run(fleet: &Arc<Fleet>, spec: &ArenaSpec) -> Result<Value, String> 
     Ok(json!({"summary": rows}))
 }
 
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "tick counts of one night are far below 2^53"
+)]
 fn share(part: u64, all: u64) -> f64 {
     if all == 0 {
         0.0
@@ -133,6 +142,10 @@ async fn one(
         let status = ready(fleet, bot).await?;
         let c = *center.get_or_insert_with(|| {
             let p = status.get("pos").and_then(Value::as_array);
+            #[allow(
+                clippy::cast_possible_truncation,
+                reason = "a block coordinate of the bot; the cast saturates"
+            )]
             let c = |i: usize| {
                 p.and_then(|p| p.get(i))
                     .and_then(Value::as_f64)
@@ -321,6 +334,11 @@ async fn summon(
                 .wrapping_add(1_442_695_040_888_963_407);
             let side = (n >> 33) % 4;
             let edge = HALF - 2;
+            #[allow(
+                clippy::cast_sign_loss,
+                clippy::cast_possible_truncation,
+                reason = "`edge` is a small positive constant, so the modulus and result are small"
+            )]
             let along = ((n >> 40) % (2 * edge as u64 + 1)) as i32 - edge;
             let (dx, dz) = match side {
                 0 => (along, edge),

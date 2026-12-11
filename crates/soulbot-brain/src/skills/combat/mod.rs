@@ -199,6 +199,7 @@ impl Fight {
     }
 
     /// Stays where it stands and hits whatever comes into reach.
+    #[must_use]
     pub fn hold(mut self) -> Self {
         self.hold = true;
         self
@@ -709,8 +710,7 @@ impl Fight {
         let perched = self.perch.is_some() || self.hold;
         // Who to hit: the target, or from a pillar whatever is in reach.
         let (victim, reach, aim) = if perched {
-            self.nearest_in_reach(ctx)
-                .unwrap_or((target.id, seen.reach, seen.look))
+            Self::nearest_in_reach(ctx).unwrap_or((target.id, seen.reach, seen.look))
         } else {
             (target.id, seen.reach, seen.look)
         };
@@ -726,7 +726,7 @@ impl Fight {
             return Status::Running;
         }
         let body = ctx.body;
-        let crowd = self.crowded(ctx, target);
+        let crowd = Self::crowded(ctx, target);
         // Crits pay off with slow weapons; the hand is better spammed.
         let can_crit =
             !perched && !crowd && seen.style != Style::Creeper && util::attack_interval(held) >= 10;
@@ -768,7 +768,7 @@ impl Fight {
 
     /// The nearest threat in reach and in view, its distance and where to aim (from a
     /// pillar).
-    fn nearest_in_reach(&self, ctx: &Ctx<'_>) -> Option<(i32, f64, [f64; 3])> {
+    fn nearest_in_reach(ctx: &Ctx<'_>) -> Option<(i32, f64, [f64; 3])> {
         let eye = ctx.body.eye();
         ctx.world
             .nearby_entities(6.0, |e| is_threat(e, ctx.world, ctx.tick))
@@ -785,7 +785,7 @@ impl Fight {
     }
 
     /// Two or more other mobs near the target: ground hits, so the sword sweeps.
-    fn crowded(&self, ctx: &Ctx<'_>, target: &Entity) -> bool {
+    fn crowded(ctx: &Ctx<'_>, target: &Entity) -> bool {
         let sword = soulbot_data::ItemId(ctx.world.inventory.main_hand().item)
             .info()
             .name

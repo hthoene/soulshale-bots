@@ -497,11 +497,11 @@ impl Brain {
     pub fn cancel_direct(&mut self, ctx: &mut Ctx<'_>, why: &str) {
         if let Some(mut d) = self.direct.take() {
             d.skill.cancel(ctx);
-            self.finish_direct(d, Status::Failed(why.to_owned()), ctx.tick);
+            self.finish_direct(&d, Status::Failed(why.to_owned()), ctx.tick);
         }
     }
 
-    fn finish_direct(&mut self, d: Direct, status: Status, tick: u64) {
+    fn finish_direct(&mut self, d: &Direct, status: Status, tick: u64) {
         self.finished.push(DirectResult {
             action: d.skill.name(),
             status,
@@ -559,7 +559,7 @@ impl Brain {
             if status != Status::Running
                 && let Some(d) = self.direct.take()
             {
-                self.finish_direct(d, status, ctx.tick);
+                self.finish_direct(&d, status, ctx.tick);
             }
             return;
         }
@@ -659,7 +659,7 @@ impl Brain {
                 self.goal.finished(&name, &status);
             }
             self.skill = None;
-            if self.failures >= 3 && ctx.tick >= self.unstuck_rest && self.stuck(ctx) {
+            if self.failures >= 3 && ctx.tick >= self.unstuck_rest && Self::stuck(ctx) {
                 ctx.out.decide(format!(
                     "shut in at {} after {} failed steps: getting out",
                     util::standing_block(ctx),
@@ -685,7 +685,7 @@ impl Brain {
     }
 
     /// Whether the bot is shut in (steps keep failing because walking leads nowhere).
-    fn stuck(&self, ctx: &Ctx<'_>) -> bool {
+    fn stuck(ctx: &Ctx<'_>) -> bool {
         soulbot_path::enclosed(ctx.world, ctx.data, util::standing_block(ctx))
     }
 
@@ -734,9 +734,8 @@ impl Brain {
                     reflex::Kind::Collect | reflex::Kind::Torch => 100,
                     // The water left behind drains first (no blocks into what recedes).
                     reflex::Kind::Seal => 60,
-                    reflex::Kind::Sleep => 600,
                     // Out of a shelter, the goal gets going (digging out of a held one).
-                    reflex::Kind::Shelter => 600,
+                    reflex::Kind::Sleep | reflex::Kind::Shelter => 600,
                     _ => 0,
                 };
                 self.reflexes.cool_down(kind, ctx.tick + rest);

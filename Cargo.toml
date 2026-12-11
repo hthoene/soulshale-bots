@@ -34,9 +34,11 @@ clap = { version = "4", features = ["derive"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
+unsafe_op_in_unsafe_fn = "deny"
 missing_debug_implementations = "warn"
 
 [workspace.lints.clippy]
+undocumented_unsafe_blocks = "warn"
 # Clean code: no crash points where network input or remote control reaches (tests are exempt,
 # see clippy.toml); every allow names its reason.
 unwrap_used = "deny"
@@ -46,6 +48,29 @@ todo = "deny"
 unimplemented = "deny"
 too_many_lines = "warn"
 allow_attributes_without_reason = "warn"
+# Pedantic, curated: the few lints below are off because they are noise for this code base.
+pedantic = { level = "warn", priority = -1 }
+# `#[must_use]` on every pure function adds clutter without catching real mistakes.
+must_use_candidate = "allow"
+# Internal crates document their errors and panics where it matters, not on every function.
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+# Names like `skills::SkillState` are the clearer ones in this code base.
+module_name_repetitions = "allow"
+# Physics and geometry keep the client's names (`x`, `y`, `z`, `dx`/`dz`, `sin`/`cos`), so they
+# can be compared with the movement code they mirror.
+many_single_char_names = "allow"
+similar_names = "allow"
+# The physics replays the client's movement and compares floats exactly like it does
+# (`movement[0] != got[0]` decides a collision); an epsilon would move the bot differently from
+# a real client. Recorded traces are compared bit for bit for the same reason.
+float_cmp = "allow"
+# Box centres are computed as `(min + max) / 2.0` like the client does; `midpoint()` rounds
+# differently at the edges, and the sight checks must hit exactly what a client sees.
+manual_midpoint = "allow"
+# Input, controls and body state mirror the client's flags one to one (`jump`, `sneak`,
+# `on_ground`, ...); folding them into enums or bitflags would only hide that mapping.
+struct_excessive_bools = "allow"
 
 [profile.dev]
 debug = "line-tables-only"

@@ -2,3 +2,5 @@ too-many-lines-threshold = 150
 allow-unwrap-in-tests = true
 allow-expect-in-tests = true
 allow-panic-in-tests = true
+# Proper names that are no code: doc comments write them without backticks.
+doc-valid-idents = ["..", "SipHash", "SplitMix64"]

@@ -322,13 +322,13 @@ impl Human {
         let point = match g.target {
             Target::Angles(y, p) => return Some([y, p]),
             Target::Point(p) => p,
-            Target::Entity(id) => match world.entities.get(&id) {
-                Some(e) => [e.pos[0], e.pos[1] + e.height() * 0.85, e.pos[2]],
-                None => {
+            Target::Entity(id) => {
+                let Some(e) = world.entities.get(&id) else {
                     self.glance = None;
                     return None;
-                }
-            },
+                };
+                [e.pos[0], e.pos[1] + e.height() * 0.85, e.pos[2]]
+            }
         };
         let (y, p) = soulbot_physics::look_angles(body.eye(), point);
         Some([y, p])

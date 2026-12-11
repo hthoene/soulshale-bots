@@ -84,9 +84,15 @@ pub fn break_ticks(data: &GameData, tool: u16, state: BlockState) -> Option<u32>
     }
     // ceil(1 / p) without float-to-int casts beyond the checked conversion.
     let ticks = (1.0 / p).ceil();
-    Some(if ticks > 100_000.0 {
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "`p` is in 0..1 here, so `ticks` is at least 1 and capped at 100 000"
+    )]
+    let ticks = if ticks > 100_000.0 {
         100_000
     } else {
         ticks as u32
-    })
+    };
+    Some(ticks)
 }

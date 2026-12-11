@@ -148,7 +148,13 @@ fn room_to_run(ctx: &Ctx<'_>, threats: &[&Entity]) -> bool {
         return false;
     };
     let mut p = ctx.body.pos;
-    for _ in 0..(need / 1.6).ceil() as usize {
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "`need` is clamped to 16..=48, so the step count is small and positive"
+    )]
+    let steps = (need / 1.6).ceil() as usize;
+    for _ in 0..steps {
         if !retreat::safe_step(w, p, dx, dz, dry) {
             return false;
         }

@@ -337,6 +337,10 @@ impl Fleet {
             .filter(|h| h.ended.is_none())
             .count();
         let rss = crate::memory::resident_bytes();
+        #[allow(
+            clippy::cast_precision_loss,
+            reason = "a memory size rounded to 0.01 MiB"
+        )]
         let mib = |b: u64| (b as f64 / 1_048_576.0 * 100.0).round() / 100.0;
         json!({
             "resident_mib": rss.map(mib),

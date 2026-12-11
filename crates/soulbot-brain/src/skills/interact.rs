@@ -191,8 +191,7 @@ impl Farm {
         let name = soulbot_data::block_name(state.block().0);
         let max = match name {
             "wheat" | "carrots" | "potatoes" => "7",
-            "beetroots" => "3",
-            "nether_wart" => "3",
+            "beetroots" | "nether_wart" => "3",
             _ => return false,
         };
         age == max

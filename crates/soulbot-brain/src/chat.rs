@@ -71,7 +71,9 @@ impl ChatControl {
             None => format!("Done: {}.", g.name()),
         };
         if let Some(b) = &self.background {
-            text.push_str(&format!(" Back to {}.", b.name()));
+            text.push_str(" Back to ");
+            text.push_str(&b.name());
+            text.push('.');
         }
         ctx.out.note(text.clone());
         say(ctx, text);
@@ -377,7 +379,7 @@ fn mine(words: &[&str]) -> Order {
     };
     let count = count.unwrap_or(1);
     let goal = Mine::new(block, count);
-    let reply = format!("ok, mining {count} {}", name);
+    let reply = format!("ok, mining {count} {name}");
     Order::Start(Box::new(goal), reply)
 }
 

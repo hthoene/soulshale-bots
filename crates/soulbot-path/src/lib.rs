@@ -241,7 +241,13 @@ type Seen = HashMap<BlockPos, (f64, Option<BlockPos>, Option<Step>), BuildHasher
 pub fn node_budget(start: BlockPos, goal: &Goal, max: usize) -> usize {
     let blocks = goal.heuristic(start) / moves::WALK;
     let budget = 1_500.0 + blocks * 300.0;
-    (budget as usize).min(max)
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a heuristic budget; the cast saturates and is capped by `max`"
+    )]
+    let budget = budget as usize;
+    budget.min(max)
 }
 
 pub fn find_path(
