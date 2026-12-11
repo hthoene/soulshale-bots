@@ -26,6 +26,7 @@ impl Bot {
                 out: &mut out,
                 keep: &[],
                 avoid: &[],
+                avoid_mobs: &[],
                 head: self.human.as_ref().and_then(|h| h.shown()),
             };
             self.brain.order(d, &mut ctx)

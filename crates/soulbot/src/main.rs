@@ -208,6 +208,9 @@ enum Cmd {
         /// Stop after this many tasks (default: run for ever).
         #[arg(long)]
         count: Option<u64>,
+        /// Also print the bot's decisions and notes (why it did what it did).
+        #[arg(long)]
+        verbose: bool,
         #[arg(long)]
         tcp: Option<SocketAddr>,
         #[arg(long)]
@@ -427,6 +430,7 @@ async fn run_tasks(cmd: Cmd) -> Result<(), String> {
         out,
         only,
         count,
+        verbose,
         tcp,
         http,
     } = cmd
@@ -442,6 +446,7 @@ async fn run_tasks(cmd: Cmd) -> Result<(), String> {
         out,
         only,
         count,
+        verbose,
     };
     soulbot::tasks::run(&fleet, &spec).await
 }

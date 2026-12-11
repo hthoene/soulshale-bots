@@ -460,11 +460,11 @@ impl Reflexes {
             return Some(Want::Retreat(0));
         }
         // The odds are judged every few ticks (finding a way out looks at the ground around).
-        let judged = ((ok(Kind::Retreat) || ok(Kind::Shelter))
+        let judged = ((ok(Kind::Retreat) || ok(Kind::Shelter) || ok(Kind::Flee))
             && t.is_multiple_of(5)
             && !w.nearby_entities(16.0, |e| is_threat(e, w, t)).is_empty())
         .then(|| {
-            let way = if ok(Kind::Retreat) {
+            let way = if ok(Kind::Retreat) || ok(Kind::Flee) {
                 Disengage::way_out(ctx)
             } else {
                 None
@@ -524,7 +524,7 @@ impl Reflexes {
             let losing = self.health_lost(health) >= 6.0 && odds.ratio >= 0.5;
             // Getting away only where there is somewhere to go (cover, a real dead end, open
             // ground); turning the back on mobs in a closed place only gives them free hits.
-            if (odds.ratio >= limit || losing) && way.is_some() {
+            if (odds.ratio >= limit || losing) && way.is_some() && ok(Kind::Retreat) {
                 return Some(Want::Retreat(id));
             }
         }
@@ -546,8 +546,12 @@ impl Reflexes {
         } else {
             outrun && !caught(8.0)
         };
+        // A flee starts only where there is somewhere to go (judged every few ticks): in a
+        // closed place running only turns the back on the mobs.
+        let room = fleeing || judged.as_ref().is_some_and(|(_, way)| way.is_some());
         if (health <= 8.0 || (fleeing && health < 14.0))
             && outrun
+            && room
             && !holds_ground(w)
             && ok(Kind::Flee)
             && !self.shut_in(ctx)

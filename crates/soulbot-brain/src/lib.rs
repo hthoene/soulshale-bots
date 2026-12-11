@@ -186,6 +186,8 @@ pub struct Ctx<'a> {
     /// Blocks the bot failed to get to, with the tick until which the planner leaves them
     /// alone (like a player who gives up on an ore it cannot reach and takes another).
     pub avoid: &'a [(BlockPos, u64)],
+    /// Mobs a hunt failed to get to, with the tick until which they are left alone.
+    pub avoid_mobs: &'a [(i32, u64)],
     /// The rotation others see when the bot is humanlike (the head turns smoothly after
     /// the body); `None` when it is not.
     pub head: Option<[f32; 2]>,
@@ -223,6 +225,12 @@ pub trait Skill: Debug + Send {
     /// The block this skill works on: when the skill fails, the planner leaves it alone for
     /// a while.
     fn target(&self) -> Option<BlockPos> {
+        None
+    }
+
+    /// The animal or mob this skill goes after (a hunt): when the skill fails, the planner
+    /// leaves it alone for a while and takes another.
+    fn target_mob(&self) -> Option<i32> {
         None
     }
 
@@ -341,6 +349,8 @@ pub struct Brain {
     hand: wear::HandWatch,
     /// See [`Ctx::avoid`].
     avoid: Vec<(BlockPos, u64)>,
+    /// See [`Ctx::avoid_mobs`].
+    avoid_mobs: Vec<(i32, u64)>,
 }
 
 impl Brain {
@@ -368,6 +378,7 @@ impl Brain {
             upkeep: None,
             hand: wear::HandWatch::default(),
             avoid: Vec::new(),
+            avoid_mobs: Vec::new(),
         }
     }
 
@@ -528,6 +539,8 @@ impl Brain {
         let keep = std::mem::take(&mut self.keep);
         self.avoid.retain(|&(_, until)| ctx.tick < until);
         let avoid = self.avoid.clone();
+        self.avoid_mobs.retain(|&(_, until)| ctx.tick < until);
+        let avoid_mobs = self.avoid_mobs.clone();
         {
             let mut inner = Ctx {
                 world: ctx.world,
@@ -538,6 +551,7 @@ impl Brain {
                 out: &mut *ctx.out,
                 keep: &keep,
                 avoid: &avoid,
+                avoid_mobs: &avoid_mobs,
                 head: ctx.head,
             };
             self.decide(&mut inner);
@@ -654,6 +668,10 @@ impl Brain {
                     self.avoid.retain(|&(q, _)| q != p);
                     self.avoid.push((p, ctx.tick + AVOID_TICKS));
                 }
+                if let Some(id) = skill.target_mob() {
+                    self.avoid_mobs.retain(|&(q, _)| q != id);
+                    self.avoid_mobs.push((id, ctx.tick + AVOID_TICKS));
+                }
             } else {
                 // Only failures without a success in between end the goal, so long-lived
                 // bots (explore, chat) are not stopped by failures spread over hours.
@@ -716,6 +734,13 @@ impl Brain {
                 if let Some(mut s) = self.skill.take() {
                     s.cancel(ctx);
                     self.recovering = false;
+                    // A block under water costs the air before it is reached: another one.
+                    if w.kind() == reflex::Kind::Surface
+                        && let Some(p) = s.target()
+                    {
+                        self.avoid.retain(|&(q, _)| q != p);
+                        self.avoid.push((p, ctx.tick + AVOID_TICKS));
+                    }
                 }
                 ctx.out
                     .decide(format!("reflex {}: {}", w.kind().name(), w.reason(ctx)));

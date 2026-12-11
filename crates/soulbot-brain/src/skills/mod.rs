@@ -20,7 +20,8 @@ pub use combat::{
 };
 pub use craft::{ChestTransfer, Craft, Smelt};
 pub use dig::{
-    CollectDrops, Dig, Digger, MineBlock, TOSSED_TICKS, avoided, worth as worth_collecting,
+    CollectDrops, Dig, Digger, MineBlock, TOSSED_TICKS, avoided, avoided_mob,
+    worth as worth_collecting,
 };
 pub use follow::Follow;
 pub use give::Give;

@@ -312,6 +312,14 @@ impl Skill for MineBlock {
                         self.phase = MinePhase::Dig(Digger::new(self.pos));
                         Status::Running
                     }
+                    // Buried within reach (no place in view of it): dig through to it, like
+                    // a player digs down to the stone under the grass.
+                    Status::Failed(_)
+                        if util::in_reach(eye, self.pos, 4.3) && ctx.body.on_ground =>
+                    {
+                        self.phase = MinePhase::Dig(Digger::new(self.pos));
+                        Status::Running
+                    }
                     Status::Failed(e) => Status::Failed(e),
                 }
             }
@@ -396,6 +404,11 @@ impl CollectDrops {
 /// Whether no path led to this place lately (an item there is left alone for a while).
 pub fn avoided(ctx: &Ctx<'_>, p: BlockPos) -> bool {
     ctx.avoid.iter().any(|&(q, _)| q == p)
+}
+
+/// Whether a hunt failed to get to this mob lately (it is left alone for a while).
+pub fn avoided_mob(ctx: &Ctx<'_>, id: i32) -> bool {
+    ctx.avoid_mobs.iter().any(|&(q, _)| q == id)
 }
 
 /// Whether the item is worth collecting: not thrown away by the bot lately, and it fits or

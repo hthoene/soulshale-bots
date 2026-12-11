@@ -44,6 +44,8 @@ pub struct TasksSpec {
     pub only: Vec<String>,
     /// Stop after this many tasks.
     pub count: Option<u64>,
+    /// Print the bot's decisions and notes too.
+    pub verbose: bool,
 }
 
 /// The rotation's state, kept on disk so a restarted runner goes on with the same task.
@@ -208,6 +210,9 @@ impl Runner<'_> {
             }
             if matches!(kind, "death" | "ended" | "joined") {
                 println!("[tasks] {} {kind}: {text}", self.bot());
+            } else if self.spec.verbose && matches!(kind, "decision" | "note") {
+                let tick = e.get("tick").and_then(Value::as_u64).unwrap_or(0);
+                println!("  {tick} {kind}: {text}");
             }
             self.watch.event(kind, text);
             if kind == "death"
