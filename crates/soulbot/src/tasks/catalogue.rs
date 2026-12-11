@@ -32,6 +32,15 @@ pub enum When {
     Villager,
     /// Not all four armour pieces worn yet.
     ArmourMissing,
+    /// Two animals of a kind that breeds within sight.
+    Herd,
+    /// Carrying an iron pickaxe, no diamond one.
+    IronPick,
+    /// Ready for the Nether: a lit portal nearby, or a diamond pickaxe or ten obsidian to
+    /// make one, and iron armour on.
+    NetherReady,
+    /// Away from the Overworld (only the way home is given then).
+    Away,
 }
 
 /// What the runner knows when it picks a task.
@@ -41,16 +50,33 @@ pub struct Situation {
     pub bed: bool,
     pub villager: bool,
     pub armour_worn: u32,
+    /// The most animals of one breeding kind within sight.
+    pub herd: u32,
+    pub iron_pick: bool,
+    pub diamond_pick: bool,
+    pub obsidian: u32,
+    /// A lit nether portal within sight.
+    pub portal: bool,
+    /// Not in the Overworld.
+    pub away: bool,
 }
 
 impl When {
     fn holds(self, s: &Situation) -> bool {
+        if s.away != (self == Self::Away) {
+            return false;
+        }
         match self {
-            Self::Always => true,
             Self::Night => s.night,
             Self::NightWithBed => s.night && s.bed,
             Self::Villager => s.villager,
             Self::ArmourMissing => s.armour_worn < 4,
+            Self::Herd => s.herd >= 2,
+            Self::IronPick => s.iron_pick && !s.diamond_pick,
+            Self::NetherReady => {
+                s.armour_worn >= 4 && (s.portal || s.diamond_pick || s.obsidian >= 10)
+            }
+            Self::Always | Self::Away => true,
         }
     }
 }
@@ -147,6 +173,48 @@ pub const TASKS: &[Task] = &[
         weight: 2,
         when: When::Villager,
     },
+    Task {
+        id: "breed",
+        goal: || json!({"type": "breed"}),
+        budget: 10 * MINUTE,
+        weight: 2,
+        when: When::Herd,
+    },
+    Task {
+        id: "diamonds",
+        goal: || json!({"type": "obtain", "item": "diamond", "more": 3}),
+        budget: 60 * MINUTE,
+        weight: 2,
+        when: When::IronPick,
+    },
+    Task {
+        id: "nether-visit",
+        goal: || json!({"type": "nether"}),
+        budget: 60 * MINUTE,
+        weight: 2,
+        when: When::NetherReady,
+    },
+    Task {
+        id: "nether-netherrack",
+        goal: || json!({"type": "nether", "task": {"type": "obtain", "item": "netherrack", "more": 16}}),
+        budget: 60 * MINUTE,
+        weight: 2,
+        when: When::NetherReady,
+    },
+    Task {
+        id: "nether-quartz",
+        goal: || json!({"type": "nether", "task": {"type": "obtain", "item": "quartz", "more": 6}}),
+        budget: 60 * MINUTE,
+        weight: 2,
+        when: When::NetherReady,
+    },
+    Task {
+        id: "home",
+        goal: || json!({"type": "nether"}),
+        budget: 15 * MINUTE,
+        weight: 1,
+        when: When::Away,
+    },
 ];
 
 pub fn by_id(id: &str) -> Option<&'static Task> {
@@ -229,6 +297,13 @@ mod tests {
         );
         let t = pick(7, 3, Some("wood"), &day, &["wood".to_owned()]).map(|t| t.id);
         assert_eq!(t, Some("wood"));
+        // Away from the Overworld only the way home is given.
+        let away = Situation {
+            away: true,
+            ..Situation::default()
+        };
+        assert!((0..20).all(|i| pick(7, i, None, &away, &[]).map(|t| t.id) == Some("home")));
+        assert!(!a.iter().any(|id| id.starts_with("nether") || *id == "home"));
     }
 
     #[test]

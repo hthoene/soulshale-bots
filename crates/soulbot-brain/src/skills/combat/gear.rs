@@ -49,11 +49,36 @@ fn better_armor(world: &World) -> Option<u16> {
             0.0
         }
     };
+    // In the Nether one golden piece stays on (piglins leave a player in gold alone): the
+    // one that gives up the least protection.
+    let nether = world.dimension.ends_with("the_nether");
+    let golden = |i: u16| {
+        soulbot_data::item_name(i).starts_with("golden_")
+            && armor_slot(soulbot_data::ItemId(i).info().equip_slot).is_some()
+    };
+    let gold_worn = (slot::ARMOR..slot::ARMOR + 4).any(|s| golden(inv.get(s).item));
+    if nether && !gold_worn {
+        let loss = |i: u16| {
+            armor_slot(soulbot_data::ItemId(i).info().equip_slot)
+                .map_or(f64::MAX, |w| value(inv.get(w)) - armor_value(i))
+        };
+        let piece = inv
+            .storage_slots()
+            .map(|s| inv.get(s).item)
+            .filter(|&i| i != 0 && golden(i))
+            .min_by(|&a, &b| loss(a).total_cmp(&loss(b)).then(a.cmp(&b)));
+        if piece.is_some() {
+            return piece;
+        }
+    }
     inv.storage_slots()
         .map(|s| inv.get(s))
         .filter(|s| !s.is_empty() && crate::wear::usable(s))
         .filter_map(|s| {
             let worn = armor_slot(soulbot_data::ItemId(s.item).info().equip_slot)?;
+            if nether && golden(inv.get(worn).item) {
+                return None;
+            }
             let gain = armor_value(s.item) - value(inv.get(worn));
             (gain > 0.0).then_some((gain, s.item))
         })

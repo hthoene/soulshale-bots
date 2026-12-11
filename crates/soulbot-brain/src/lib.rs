@@ -13,11 +13,13 @@
 //! are created from JSON specs through a [`GoalRegistry`]. All randomness comes from the bot's
 //! seeded [`Rng`]; nothing reads the wall clock.
 
+pub mod breeding;
 pub mod career;
 pub mod chat;
 pub mod direct;
 pub mod goals;
 pub mod hunger;
+pub mod nether;
 pub mod planner;
 pub mod reflex;
 pub mod skills;

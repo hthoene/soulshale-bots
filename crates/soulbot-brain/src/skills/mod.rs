@@ -1,5 +1,6 @@
 //! The skills: one concrete activity each.
 
+mod bucket;
 mod combat;
 mod craft;
 mod dig;
@@ -14,6 +15,7 @@ mod seal;
 mod survival;
 mod unstuck;
 
+pub use bucket::{FillBucket, PourBucket, is_source};
 pub use combat::{
     Disengage, Fight, Retreat, Shelter, WayOut, assess, equip, fights_back, is_threat, tactics,
     wants_equip,

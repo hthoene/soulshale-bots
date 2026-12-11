@@ -16,6 +16,8 @@ use crate::{Ctx, Skill};
 const MAX_DEPTH: usize = 14;
 /// How far the bot looks for blocks.
 const SEARCH_RADIUS: i32 = 48;
+/// The lowest height the bot strip-mines at in the Nether: a few blocks over its lava sea.
+const NETHER_SAFE_Y: i32 = 36;
 
 /// The planner's answer.
 #[derive(Debug)]
@@ -552,7 +554,14 @@ impl Planner<'_, '_> {
                 let n = soulbot_data::block_name(b);
                 n.contains("diamond") || n.contains("redstone") || n.contains("lapis")
             });
-            let y = if deep { -54 } else { 16 };
+            let y = if crate::nether::is_nether(self.ctx.world) {
+                // Over the Nether's lava sea (its surface is at y 31), where the bot is.
+                self.ctx.world.feet().y.clamp(NETHER_SAFE_Y, 110)
+            } else if deep {
+                -54
+            } else {
+                16
+            };
             // Stone needs a pickaxe; the planner gets one first through `mine` of stone.
             let y = y.max(self.ctx.world.min_y + 5);
             return Some(Next::Do(Box::new(
