@@ -860,7 +860,7 @@ impl Fight {
                 && dy.abs() < 1.5
                 && retreat::safe_step(
                     ctx.world,
-                    ctx.body.pos,
+                    retreat::ground_pos(ctx.world, ctx.body.pos, ctx.body.on_ground),
                     seen.dir.0,
                     seen.dir.1,
                     !ctx.body.in_water,
@@ -939,7 +939,7 @@ impl Fight {
         // Never into the reach of a mob other than the target.
         (dx, dz) = flank::steer_clear(ctx, self.target, dx, dz);
         let dry = !ctx.body.in_water;
-        let me = ctx.body.pos;
+        let me = retreat::ground_pos(ctx.world, ctx.body.pos, ctx.body.on_ground);
         let len = (dx * dx + dz * dz).sqrt();
         if len > 1e-6 && !retreat::safe_step(ctx.world, me, dx / len, dz / len, dry) {
             // Blocked or unsafe that way: straight towards or away from the target only.

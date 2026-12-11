@@ -48,6 +48,23 @@ pub fn safe_step(world: &World, from: [f64; 3], dx: f64, dz: f64, dry: bool) -> 
     })
 }
 
+/// Where the bot's feet are for judging steps: its position, or in a jump the ground under
+/// it (from the top of a jump, the top of a two-block wall looks like a step).
+pub fn ground_pos(world: &World, pos: [f64; 3], on_ground: bool) -> [f64; 3] {
+    if on_ground {
+        return pos;
+    }
+    let feet = BlockPos::containing(pos[0], pos[1] + 0.01, pos[2]);
+    (0..=2)
+        .map(|d| feet.offset(0, -d, 0))
+        .find(|q| {
+            world
+                .state(q.offset(0, -1, 0))
+                .is_some_and(|s| !s.collision_shape().is_empty())
+        })
+        .map_or(pos, |q| [pos[0], f64::from(q.y), pos[2]])
+}
+
 /// The direction to run: away from the threats, the safest open way nearest to that.
 pub fn escape_dir(
     world: &World,
@@ -137,7 +154,8 @@ impl Skill for Retreat {
             .map(|e| e.pos)
             .collect();
         let close = d < 3.0;
-        let dir = escape_dir(ctx.world, me, &threats, !ctx.body.in_water);
+        let ground = ground_pos(ctx.world, me, ctx.body.on_ground);
+        let dir = escape_dir(ctx.world, ground, &threats, !ctx.body.in_water);
         if self.stalled > CORNERED_AFTER * 2 {
             // Cornered: running does not help any more, fighting back does.
             self.release(ctx);
