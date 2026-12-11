@@ -100,9 +100,10 @@ pub async fn run(shared: &bot::Shared, spec: &CompareSpec) -> Result<Value, Stri
     // The senders stay alive until both runs end, so neither bot sees a closed channel.
     let (txa, rxa) = mpsc::channel(4);
     let (txb, rxb) = mpsc::channel(4);
+    // A bot's run future is large; boxed, it does not grow every caller's future.
     let (a, b) = tokio::join!(
-        bot::run(make(&spec.a), shared.clone(), rxa),
-        bot::run(make(&spec.b), shared.clone(), rxb)
+        Box::pin(bot::run(make(&spec.a), shared.clone(), rxa)),
+        Box::pin(bot::run(make(&spec.b), shared.clone(), rxb))
     );
     drop((txa, txb));
     if let Some(dir) = &spec.out_dir {

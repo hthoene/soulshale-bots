@@ -13,6 +13,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      # Clean code: no Rust file over 1500 lines (fails fast, before any build).
+      - run: scripts/file-lengths.sh
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy

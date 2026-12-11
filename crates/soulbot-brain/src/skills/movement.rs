@@ -61,6 +61,7 @@ impl GoTo {
     }
 
     /// Only walking: no digging, no building (fleeing, following).
+    #[must_use]
     pub fn walk_only(mut self) -> Self {
         self.dig = false;
         self.place = false;
@@ -68,12 +69,14 @@ impl GoTo {
     }
 
     /// Walking and placing (bridges, pillars), no digging.
+    #[must_use]
     pub fn no_dig(mut self) -> Self {
         self.dig = false;
         self
     }
 
     /// Walking and digging, no placing.
+    #[must_use]
     pub fn no_building(mut self) -> Self {
         self.place = false;
         self
@@ -153,7 +156,7 @@ impl GoTo {
         self.path = None;
     }
 
-    fn step_done(&self, ctx: &Ctx<'_>, step: &Step) -> bool {
+    fn step_done(ctx: &Ctx<'_>, step: &Step) -> bool {
         let feet = util::feet_block(ctx);
         if feet != step.to {
             return false;
@@ -305,7 +308,7 @@ impl Skill for GoTo {
         let Some(step) = path.steps.get(self.index) else {
             return Status::Running;
         };
-        if self.step_done(ctx, step) {
+        if Self::step_done(ctx, step) {
             self.index += 1;
             self.stuck = 0;
             self.best = f64::INFINITY;
@@ -419,6 +422,7 @@ impl Explore {
     }
 
     /// Ends the exploration once one of `blocks` is in sight of the world model.
+    #[must_use]
     pub fn looking_for(mut self, blocks: Vec<u16>) -> Self {
         self.look_for = blocks;
         self

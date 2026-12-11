@@ -189,14 +189,14 @@ fn exits_are_possible(w: &Test, start: BlockPos, p: &Path) {
     for s in &p.steps {
         let water = w.state(from).is_some_and(moves::is_water);
         if water && s.to.y > from.y {
-            assert!(s.to.y == from.y + 1, "{from} -> {:?}", s);
+            assert!(s.to.y == from.y + 1, "{from} -> {s:?}");
             if s.kind != MoveKind::SwimUp {
                 let floor = w.state(s.to.down()).is_some_and(standable);
-                assert!(floor || s.place == Some(s.to.down()), "{from} -> {:?}", s);
+                assert!(floor || s.place == Some(s.to.down()), "{from} -> {s:?}");
             }
         }
         if s.kind == MoveKind::SwimUp {
-            assert!(w.state(s.to).is_some_and(moves::is_water), "{:?}", s);
+            assert!(w.state(s.to).is_some_and(moves::is_water), "{s:?}");
         }
         from = s.to;
     }

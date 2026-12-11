@@ -97,7 +97,6 @@ impl GameData {
             .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned())))
             .collect();
         Ok(Arc::new(Self {
-            lang,
             block_tags,
             item_tags,
             entity_tags,
@@ -106,6 +105,7 @@ impl GameData {
             block_drops,
             entity_drops,
             dimensions,
+            lang,
         }))
     }
 

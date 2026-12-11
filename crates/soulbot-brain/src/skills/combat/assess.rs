@@ -44,6 +44,10 @@ impl Odds {
 /// Damage per second a mob deals to an unarmoured player when it attacks without pause
 /// (melee from its `attack_damage` attribute; shooters and potions from their attack
 /// cycles on normal difficulty, with a share of misses).
+#[allow(
+    clippy::match_same_arms,
+    reason = "one arm per mob, each value measured on its own; equal values are a coincidence"
+)]
 fn mob_dps(e: &Entity) -> f64 {
     match e.name() {
         "skeleton" | "stray" | "bogged" => 1.1,

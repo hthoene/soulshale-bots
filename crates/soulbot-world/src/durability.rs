@@ -115,7 +115,7 @@ mod tests {
     #[test]
     fn enchantments() {
         let mut s = pick();
-        assert!(enchantment_ids(&s).is_empty());
+        assert_eq!(enchantment_ids(&s), Vec::<(i32, i32)>::new());
         s.patch_mut()
             .set(ids::ENCHANTMENTS, vec![2, 7, 1, 30, 3].into_boxed_slice());
         assert_eq!(enchantment_ids(&s), vec![(7, 1), (30, 3)]);

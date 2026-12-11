@@ -278,6 +278,10 @@ fn f64_param(v: &Value, key: &str, default: f64) -> f64 {
 }
 
 fn pos_param(v: &Value) -> Result<BlockPos, String> {
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "a finite, floored coordinate; out-of-range values saturate and fail the i32 check"
+    )]
     let c = |k: &str| {
         // Whole numbers or decimals (block coordinates of a player's position).
         v.get(k)
@@ -426,7 +430,8 @@ impl std::fmt::Debug for Repeat {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Repeat")
             .field("label", &self.label)
-            .finish()
+            .field("pause", &self.pause)
+            .finish_non_exhaustive()
     }
 }
 
@@ -740,6 +745,7 @@ impl Goal for Build {
     }
 
     fn next(&mut self, ctx: &mut Ctx<'_>) -> Plan {
+        use soulbot_world::BlockView;
         if !self.planned {
             let o = *self
                 .origin
@@ -747,7 +753,6 @@ impl Goal for Build {
             self.todo = self.layout(o).into();
             self.planned = true;
         }
-        use soulbot_world::BlockView;
         let block = soulbot_data::ItemId(self.item).block().map(|b| b.0);
         while let Some(&p) = self.todo.front() {
             if ctx

@@ -71,10 +71,13 @@ fn toml_str(text: &str, key: &str) -> Result<String> {
 }
 
 fn hex_sha1(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
     Sha1::digest(bytes)
         .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+        .fold(String::new(), |mut hex, b| {
+            let _ = write!(hex, "{b:02x}");
+            hex
+        })
 }
 
 fn cache_dir() -> Option<PathBuf> {
@@ -119,7 +122,7 @@ fn bundled_server(outer: &[u8]) -> Result<Vec<u8>> {
         .file_names()
         .filter_map(std::result::Result::ok)
         .find(|n| n.starts_with("META-INF/versions/") && n.ends_with(".jar"))
-        .map(|n| n.into_owned());
+        .map(std::borrow::Cow::into_owned);
     let Some(name) = name else {
         return Ok(outer.to_vec());
     };

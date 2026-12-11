@@ -185,7 +185,7 @@ impl Digger {
             });
             self.started = true;
             self.started_with = tool;
-            let p = self.progress_per_tick(ctx, state, tool);
+            let p = Self::progress_per_tick(ctx, state, tool);
             if p >= 1.0 {
                 self.finished_at = Some(self.ticks);
             }
@@ -207,7 +207,7 @@ impl Digger {
                 soulbot_data::item_name(self.started_with)
             ));
         }
-        self.progress += self.progress_per_tick(ctx, state, tool);
+        self.progress += Self::progress_per_tick(ctx, state, tool);
         if self.progress >= 1.0 {
             ctx.out.act(Action::Dig {
                 action: DigAction::Stop,
@@ -219,7 +219,7 @@ impl Digger {
         Status::Running
     }
 
-    fn progress_per_tick(&self, ctx: &Ctx<'_>, state: soulbot_data::BlockState, tool: u16) -> f32 {
+    fn progress_per_tick(ctx: &Ctx<'_>, state: soulbot_data::BlockState, tool: u16) -> f32 {
         let held = ctx.world.inventory.main_hand().item;
         let tool = if held == tool { tool } else { held };
         destroy_progress_per_tick(
@@ -343,7 +343,7 @@ impl Skill for MineBlock {
         match &mut self.phase {
             MinePhase::Walk(w) => w.cancel(ctx),
             MinePhase::Dig(d) => d.abort(ctx),
-            _ => {}
+            MinePhase::Collect(_) => {}
         }
     }
 }

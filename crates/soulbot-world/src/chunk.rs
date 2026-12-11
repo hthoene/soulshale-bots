@@ -77,7 +77,7 @@ impl Section {
         let bits: u8 = if direct {
             15
         } else {
-            let need = usize::BITS - (palette.len() - 1).leading_zeros();
+            let need = (palette.len() - 1).bit_width();
             u8::try_from(need.max(4)).unwrap_or(8)
         };
         let per_long = 64 / usize::from(bits);
@@ -103,6 +103,7 @@ impl Section {
     }
 
     /// A copy with one state changed.
+    #[must_use]
     pub fn with(&self, index: usize, state: u16) -> Section {
         if self.get(index) == state {
             return self.clone();
@@ -115,6 +116,7 @@ impl Section {
     }
 
     /// A copy with several states changed.
+    #[must_use]
     pub fn with_many(&self, changes: impl Iterator<Item = (usize, u16)>) -> Section {
         let mut states = self.unpack();
         for (i, s) in changes {
@@ -136,7 +138,7 @@ impl Section {
 
 /// Bits of a global block state id in a direct palette: `ceil(log2(state count))`.
 fn global_bits(count: usize) -> u8 {
-    u8::try_from(usize::BITS - count.saturating_sub(1).leading_zeros()).unwrap_or(15)
+    u8::try_from(count.saturating_sub(1).bit_width()).unwrap_or(15)
 }
 
 /// Reads one paletted container. `block`: block states (else biomes, which are skipped).

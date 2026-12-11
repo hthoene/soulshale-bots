@@ -153,6 +153,10 @@ enum Cmd {
         /// Gear tiers: none, stone, iron.
         #[arg(long, value_delimiter = ',', default_value = "none,stone,iron")]
         gear: Vec<String>,
+        #[allow(
+            clippy::doc_markdown,
+            reason = "this comment is the `--help` text, where backticks would show literally"
+        )]
         /// Mob scenarios: any common hostile mob (zombie, husk, drowned, skeleton, stray,
         /// spider, cave_spider, creeper, witch, pillager, vindicator, slime, enderman, blaze,
         /// magma_cube, wither_skeleton, piglin_brute, hoglin, ghast), a mix around the bot

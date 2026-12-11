@@ -266,7 +266,13 @@ pub fn best_tool(world: &World, data: &GameData, state: BlockState) -> u16 {
 /// Ticks between attacks with `item` in hand (`20 / attack speed`).
 pub fn attack_interval(item: u16) -> u64 {
     let ticks = attack_delay(item).ceil();
-    if ticks > 100.0 { 100 } else { ticks as u64 }
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "capped at 100 above; a negative or NaN delay saturates to 0"
+    )]
+    let ticks = if ticks > 100.0 { 100 } else { ticks as u64 };
+    ticks
 }
 
 /// `getCurrentItemAttackStrengthDelay` with `item` in hand: `20 / attack speed` ticks (the

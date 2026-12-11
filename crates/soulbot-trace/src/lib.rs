@@ -27,6 +27,7 @@ impl Rng {
     }
 
     /// An independent generator for a sub-system (`label` keeps streams apart).
+    #[must_use]
     pub fn fork(&mut self, label: u64) -> Rng {
         Rng::new(self.next_u64() ^ label.wrapping_mul(0xA24B_AED4_963E_E407))
     }

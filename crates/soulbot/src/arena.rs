@@ -77,7 +77,8 @@ enum End {
 struct Run {
     gear: String,
     mob: String,
-    run: u64,
+    /// The run's number for this gear and mob.
+    index: u64,
     seed: u64,
     end: End,
     ticks: u64,
@@ -93,7 +94,7 @@ impl Run {
         json!({
             "gear": self.gear,
             "mob": self.mob,
-            "run": self.run,
+            "run": self.index,
             "seed": self.seed,
             "end": format!("{:?}", self.end).to_lowercase(),
             "ticks": self.ticks,
@@ -142,7 +143,7 @@ pub async fn run(fleet: &Arc<Fleet>, spec: &ArenaSpec) -> Result<Value, String> 
                 let r = Run {
                     gear: gear.clone(),
                     mob: mob.clone(),
-                    run: i,
+                    index: i,
                     seed,
                     end: r.0,
                     ticks: r.1,
@@ -190,6 +191,10 @@ async fn one(
         let status = ready(fleet, bot).await?;
         let (cx, cz) = *center.get_or_insert_with(|| {
             let p = status.get("pos").and_then(Value::as_array);
+            #[allow(
+                clippy::cast_possible_truncation,
+                reason = "a block coordinate of the bot; the cast saturates"
+            )]
             let c = |i: usize| {
                 p.and_then(|p| p.get(i))
                     .and_then(Value::as_f64)
@@ -438,9 +443,14 @@ fn summary(runs: &[Run]) -> Value {
             .iter()
             .filter(|r| r.gear == gear && r.mob == mob)
             .collect();
+        #[allow(clippy::cast_precision_loss, reason = "a handful of runs")]
         let n = set.len() as f64;
         let won: Vec<&&Run> = set.iter().filter(|r| r.end == End::Won).collect();
         let survived = set.iter().filter(|r| r.end != End::Died).count();
+        #[allow(
+            clippy::cast_precision_loss,
+            reason = "fight lengths in ticks and run counts are small"
+        )]
         let ttk = (!won.is_empty())
             .then(|| won.iter().map(|r| r.ticks as f64).sum::<f64>() / won.len() as f64 / 20.0);
         rows.push(json!({

@@ -51,6 +51,7 @@ impl BlockPos {
         }
     }
 
+    #[must_use]
     pub const fn offset(self, dx: i32, dy: i32, dz: i32) -> Self {
         Self {
             x: self.x + dx,
@@ -59,10 +60,12 @@ impl BlockPos {
         }
     }
 
+    #[must_use]
     pub const fn up(self) -> Self {
         self.offset(0, 1, 0)
     }
 
+    #[must_use]
     pub const fn down(self) -> Self {
         self.offset(0, -1, 0)
     }
@@ -148,6 +151,7 @@ impl Face {
         }
     }
 
+    #[must_use]
     pub const fn opposite(self) -> Face {
         match self {
             Face::Down => Face::Up,

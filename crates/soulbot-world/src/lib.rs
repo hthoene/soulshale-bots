@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use soulbot_data::{BlockState, GameData};
 use soulbot_net::event::Spawn;
-use soulbot_net::{BlockPos, ChatKind, Event, Locator, Session};
+use soulbot_net::{BlockPos, ChatKind, Event, ItemStack, Locator, Session};
 
 pub use chunk::{Chunk, Section, SectionPool};
 pub use durability::Durability;
@@ -286,10 +286,8 @@ impl World {
                         3
                     } else if mode >= 2.0 {
                         2
-                    } else if mode >= 1.0 {
-                        1
                     } else {
-                        0
+                        i32::from(mode >= 1.0)
                     };
                 }
                 _ => {}
@@ -528,7 +526,9 @@ impl World {
             } => {
                 if *container == 0 {
                     self.inventory.slots.clone_from(items);
-                    self.inventory.slots.resize(slot::COUNT, Default::default());
+                    self.inventory
+                        .slots
+                        .resize(slot::COUNT, ItemStack::default());
                     self.inventory.state_id = *state_id;
                 } else if let Some(m) = self.menu.as_mut().filter(|m| m.id == *container) {
                     m.slots.clone_from(items);
