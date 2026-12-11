@@ -55,6 +55,15 @@ impl<'a> View<'a> {
             .find(|&s| !self.get(s).is_empty() && pred(self.get(s).item))
     }
 
+    /// Where a carried stack of `item` goes back: a stack of it with room left (clicking a
+    /// full one does nothing), else an empty slot.
+    pub(super) fn put_back(&self, item: u16) -> Option<usize> {
+        let max = i32::from(soulbot_data::ItemId(item).info().max_stack_size);
+        self.find(|i| i == item)
+            .filter(|&s| self.get(s).count < max)
+            .or_else(|| self.empty())
+    }
+
     pub(super) fn empty(&self) -> Option<usize> {
         self.player_slots()
             .into_iter()
@@ -337,7 +346,7 @@ impl Skill for Craft {
             }
             if !carried.is_empty() {
                 // Put the carried stack back first.
-                let back = view.find(|i| i == carried.item).or_else(|| view.empty());
+                let back = view.put_back(carried.item);
                 let Some(back) = back else {
                     return Status::Failed("inventory full".to_owned());
                 };
@@ -355,7 +364,7 @@ impl Skill for Craft {
         }
         let carried = &world.inventory.carried;
         if !carried.is_empty() {
-            let back = view.find(|i| i == carried.item).or_else(|| view.empty());
+            let back = view.put_back(carried.item);
             let Some(back) = back else {
                 return Status::Failed("inventory full".to_owned());
             };
@@ -449,7 +458,7 @@ impl Skill for Smelt {
         let target = self.before.unwrap_or(0) + self.count;
         let carried = &world.inventory.carried;
         if !carried.is_empty() {
-            let back = view.find(|i| i == carried.item).or_else(|| view.empty());
+            let back = view.put_back(carried.item);
             let Some(back) = back else {
                 return Status::Failed("inventory full".to_owned());
             };
@@ -623,5 +632,36 @@ impl Skill for ChestTransfer {
 
     fn cancel(&mut self, ctx: &mut Ctx<'_>) {
         ctx.out.act(Action::CloseMenu);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use soulbot_net::{ItemStack, Session};
+    use soulbot_world::{SectionPool, World, slot};
+
+    use super::View;
+
+    #[test]
+    fn a_carried_stack_goes_back_where_there_is_room() {
+        let data = soulbot_data::GameData::load().unwrap();
+        let cobble = soulbot_data::item("cobblestone").unwrap();
+        let mut world = World::new(data, SectionPool::new(), Session::default());
+        world.inventory.set(slot::MAIN, ItemStack::new(cobble, 64));
+        let view = View {
+            world: &world,
+            menu: None,
+        };
+        let back = view.put_back(cobble).unwrap();
+        assert_ne!(back, slot::MAIN);
+        assert!(view.get(back).is_empty());
+        world
+            .inventory
+            .set(slot::MAIN + 1, ItemStack::new(cobble, 10));
+        let view = View {
+            world: &world,
+            menu: None,
+        };
+        assert_eq!(view.put_back(cobble), Some(slot::MAIN + 1));
     }
 }
