@@ -9,10 +9,11 @@ use soulshale_protocol::packets::common::ClientInfo;
 use soulshale_protocol::packets::configuration::serverbound as csb;
 use soulshale_protocol::packets::handshake::{Intent, Intention};
 use soulshale_protocol::packets::login::{
-    CookieResponse, CustomQueryAnswer, Hello, LoginAcknowledged,
+    CookieResponse, CustomQueryAnswer, Hello, Key, LoginAcknowledged, OptionsApplied, options,
 };
+use soulshale_protocol::session::Exchange;
 use soulshale_protocol::sets::{ClientboundConfiguration, ClientboundLogin};
-use soulshale_protocol::types::Uuid;
+use soulshale_protocol::types::{RawBytes, Uuid};
 use soulshale_protocol::{Packet, State};
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
@@ -193,22 +194,56 @@ impl Connection {
             profile_id: uuid,
         })?;
         self.flush().await?;
+        let mut keys = None;
+        let mut threshold = -1;
         loop {
             let frame = self.wait_frame().await?;
             match ClientboundLogin::decode(&frame).map_err(|e| format!("login: {e}"))? {
-                ClientboundLogin::LoginCompression(c) => {
-                    self.encoder.set_compression(c.threshold);
-                    self.decoder.set_compression(c.threshold);
+                ClientboundLogin::KeyRequest(req) => {
+                    if req.should_authenticate {
+                        return Err("the server is in online mode; bots need offline mode".into());
+                    }
+                    let exchange = Exchange::client(
+                        &opts.name,
+                        soulshale_protocol::PROTOCOL_VERSION,
+                        req.salt,
+                        false,
+                    )
+                    .map_err(|e| format!("key exchange: {e}"))?;
+                    let client_key = exchange.public_key().to_vec();
+                    let session = exchange
+                        .finish(&req.server_key.0, &req.server_id)
+                        .map_err(|e| format!("server key: {e}"))?;
+                    self.queue(&Key {
+                        client_key: RawBytes(client_key),
+                        signature: RawBytes(session.integrity_digest().to_vec()),
+                    })?;
+                    keys = Some(session);
                 }
-                ClientboundLogin::LoginFinished(_) => {
+                ClientboundLogin::ApplyOptions(o) => {
+                    self.queue(&OptionsApplied)?;
+                    self.flush().await?;
+                    if o.options & options::ENCRYPTION != 0 {
+                        let keys = keys.as_ref().ok_or("encryption without a key exchange")?;
+                        let (s2c, c2s) = keys.ivs();
+                        self.encoder
+                            .enable_encryption_iv(keys.client_to_server(), &c2s);
+                        self.decoder
+                            .enable_encryption_iv(keys.server_to_client(), &s2c);
+                    }
+                }
+                ClientboundLogin::SetupCompression(c) => threshold = c.threshold,
+                ClientboundLogin::LoginFinished(f) => {
                     self.queue(&LoginAcknowledged)?;
+                    self.flush().await?;
+                    if f.options & options::COMPRESSION != 0 {
+                        self.encoder.set_compression(threshold);
+                        self.decoder.set_compression(threshold);
+                    }
                     break;
                 }
                 ClientboundLogin::LoginDisconnect(d) => {
                     return Err(format!("login refused: {}", d.reason.0.plain()));
-                }
-                ClientboundLogin::EncryptionRequest(_) => {
-                    return Err("the server is in online mode; bots need offline mode".into());
                 }
                 ClientboundLogin::CustomQuery(q) => self.queue(&CustomQueryAnswer {
                     transaction_id: q.transaction_id,
