@@ -22,8 +22,8 @@ soulbot-control = { path = "crates/soulbot-control" }
 
 # The Minecraft Java protocol codecs and the generated Vanilla tables of the server project
 # (Apache 2.0), pinned to one revision so a build is reproducible.
-soulshale-protocol = { git = "https://github.com/hthoene/soulshale", rev = "fb0bb2a739a653818ea0929f4ba5997662ba28f5" }
-soulshale-data = { git = "https://github.com/hthoene/soulshale", rev = "fb0bb2a739a653818ea0929f4ba5997662ba28f5" }
+soulshale-protocol = { git = "https://github.com/hthoene/soulshale", rev = "93775ce948c950f437cb543b9bba07b2648e9887" }
+soulshale-data = { git = "https://github.com/hthoene/soulshale", rev = "93775ce948c950f437cb543b9bba07b2648e9887" }
 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1.0.157"

@@ -279,6 +279,17 @@ dependencies = [
 
 [[package]]
 name = "getrandom"
+version = "0.2.17"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ff2abc00be7fca6ebc474524697ae276ad847ad0a6b3faa4bcb027e9a4614ad0"
+dependencies = [
+ "cfg-if",
+ "libc",
+ "wasi",
+]
+
+[[package]]
+name = "getrandom"
 version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "300e883d756b2e4ec94e02791f39b04b522276138852cfc41d9fb7e904106099"
@@ -377,6 +388,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "libm"
+version = "0.2.16"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
+
+[[package]]
+name = "log"
+version = "0.4.35"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
+
+[[package]]
 name = "md-5"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -437,6 +460,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "pxfm"
+version = "0.1.30"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea"
+
+[[package]]
 name = "quote"
 version = "1.0.47"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -450,6 +479,20 @@ name = "r-efi"
 version = "6.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
+
+[[package]]
+name = "ring"
+version = "0.17.14"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a4689e6c2294d81e88dc6261c768b63bc4fcdb852be6d1352498b114f61383b7"
+dependencies = [
+ "cc",
+ "cfg-if",
+ "getrandom 0.2.17",
+ "libc",
+ "untrusted",
+ "windows-sys 0.52.0",
+]
 
 [[package]]
 name = "rustc-hash"
@@ -655,19 +698,23 @@ dependencies = [
 
 [[package]]
 name = "soulshale-base"
-version = "0.1.0-beta.14"
-source = "git+https://github.com/hthoene/soulshale?rev=fb0bb2a739a653818ea0929f4ba5997662ba28f5#fb0bb2a739a653818ea0929f4ba5997662ba28f5"
+version = "0.1.0-beta.26"
+source = "git+https://github.com/hthoene/soulshale?rev=93775ce948c950f437cb543b9bba07b2648e9887#93775ce948c950f437cb543b9bba07b2648e9887"
 dependencies = [
  "bumpalo",
  "libc",
+ "libm",
+ "log",
  "md-5",
+ "nix",
+ "pxfm",
  "rustc-hash",
 ]
 
 [[package]]
 name = "soulshale-data"
-version = "0.1.0-beta.14"
-source = "git+https://github.com/hthoene/soulshale?rev=fb0bb2a739a653818ea0929f4ba5997662ba28f5#fb0bb2a739a653818ea0929f4ba5997662ba28f5"
+version = "0.1.0-beta.26"
+source = "git+https://github.com/hthoene/soulshale?rev=93775ce948c950f437cb543b9bba07b2648e9887#93775ce948c950f437cb543b9bba07b2648e9887"
 dependencies = [
  "soulshale-base",
  "soulshale-datagen",
@@ -675,8 +722,8 @@ dependencies = [
 
 [[package]]
 name = "soulshale-datagen"
-version = "0.1.0-beta.14"
-source = "git+https://github.com/hthoene/soulshale?rev=fb0bb2a739a653818ea0929f4ba5997662ba28f5#fb0bb2a739a653818ea0929f4ba5997662ba28f5"
+version = "0.1.0-beta.26"
+source = "git+https://github.com/hthoene/soulshale?rev=93775ce948c950f437cb543b9bba07b2648e9887#93775ce948c950f437cb543b9bba07b2648e9887"
 dependencies = [
  "serde_json",
  "sha1",
@@ -687,8 +734,8 @@ dependencies = [
 
 [[package]]
 name = "soulshale-macros"
-version = "0.1.0-beta.14"
-source = "git+https://github.com/hthoene/soulshale?rev=fb0bb2a739a653818ea0929f4ba5997662ba28f5#fb0bb2a739a653818ea0929f4ba5997662ba28f5"
+version = "0.1.0-beta.26"
+source = "git+https://github.com/hthoene/soulshale?rev=93775ce948c950f437cb543b9bba07b2648e9887#93775ce948c950f437cb543b9bba07b2648e9887"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -697,20 +744,19 @@ dependencies = [
 
 [[package]]
 name = "soulshale-nbt"
-version = "0.1.0-beta.14"
-source = "git+https://github.com/hthoene/soulshale?rev=fb0bb2a739a653818ea0929f4ba5997662ba28f5#fb0bb2a739a653818ea0929f4ba5997662ba28f5"
-dependencies = [
- "soulshale-base",
-]
+version = "0.1.0-beta.26"
+source = "git+https://github.com/hthoene/soulshale?rev=93775ce948c950f437cb543b9bba07b2648e9887#93775ce948c950f437cb543b9bba07b2648e9887"
 
 [[package]]
 name = "soulshale-protocol"
-version = "0.1.0-beta.14"
-source = "git+https://github.com/hthoene/soulshale?rev=fb0bb2a739a653818ea0929f4ba5997662ba28f5#fb0bb2a739a653818ea0929f4ba5997662ba28f5"
+version = "0.1.0-beta.26"
+source = "git+https://github.com/hthoene/soulshale?rev=93775ce948c950f437cb543b9bba07b2648e9887#93775ce948c950f437cb543b9bba07b2648e9887"
 dependencies = [
  "aes",
  "libdeflater",
+ "ring",
  "serde_json",
+ "soulshale-base",
  "soulshale-data",
  "soulshale-macros",
  "soulshale-nbt",
@@ -828,6 +874,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 
 [[package]]
+name = "untrusted"
+version = "0.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
+
+[[package]]
 name = "utf8parse"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -903,6 +955,15 @@ checksum = "f4e57b2aae53a240c62b65069a63eaf8d5fa747f5d0d8e670c5210a98847bce4"
 
 [[package]]
 name = "windows-sys"
+version = "0.52.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "282be5f36a8ce781fad8c8ae18fa3f9beff57ec1b52cb3de0789201425d9a33d"
+dependencies = [
+ "windows-targets",
+]
+
+[[package]]
+name = "windows-sys"
 version = "0.61.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ae137229bcbd6cdf0f7b80a31df61766145077ddf49416a728b02cb3921ff3fc"
@@ -918,6 +979,70 @@ checksum = "eed2df9f5f458664c87437f6758f0d93085b06433bf66b2b84c23c19f3d2012c"
 dependencies = [
  "windows-link 0.101.0",
 ]
+
+[[package]]
+name = "windows-targets"
+version = "0.52.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9b724f72796e036ab90c1021d4780d4d3d648aca59e491e6b98e725b84e99973"
+dependencies = [
+ "windows_aarch64_gnullvm",
+ "windows_aarch64_msvc",
+ "windows_i686_gnu",
+ "windows_i686_gnullvm",
+ "windows_i686_msvc",
+ "windows_x86_64_gnu",
+ "windows_x86_64_gnullvm",
+ "windows_x86_64_msvc",
+]
+
+[[package]]
+name = "windows_aarch64_gnullvm"
+version = "0.52.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "32a4622180e7a0ec044bb555404c800bc9fd9ec262ec147edd5989ccd0c02cd3"
+
+[[package]]
+name = "windows_aarch64_msvc"
+version = "0.52.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "09ec2a7bb152e2252b53fa7803150007879548bc709c039df7627cabbd05d469"
+
+[[package]]
+name = "windows_i686_gnu"
+version = "0.52.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8e9b5ad5ab802e97eb8e295ac6720e509ee4c243f69d781394014ebfe8bbfa0b"
+
+[[package]]
+name = "windows_i686_gnullvm"
+version = "0.52.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0eee52d38c090b3caa76c563b86c3a4bd71ef1a819287c19d586d7334ae8ed66"
+
+[[package]]
+name = "windows_i686_msvc"
+version = "0.52.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "240948bc05c5e7c6dabba28bf89d89ffce3e303022809e73deaefe4f6ec56c66"
+
+[[package]]
+name = "windows_x86_64_gnu"
+version = "0.52.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "147a5c80aabfbf0c7d901cb5895d1de30ef2907eb21fbbab29ca94c5b08b1a78"
+
+[[package]]
+name = "windows_x86_64_gnullvm"
+version = "0.52.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "24d5b23dc417412679681396f2b49f3de8c1473deb516bd34410872eff51ed0d"
+
+[[package]]
+name = "windows_x86_64_msvc"
+version = "0.52.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
 
 [[package]]
 name = "winnow"
@@ -954,7 +1079,7 @@ dependencies = [
  "constant_time_eq",
  "crc32fast",
  "flate2",
- "getrandom",
+ "getrandom 0.4.3",
  "indexmap",
  "libc",
  "memchr",
