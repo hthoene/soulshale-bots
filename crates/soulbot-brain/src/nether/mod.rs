@@ -48,6 +48,16 @@ pub struct NetherTrip {
     exit: Option<BlockPos>,
     failure: Option<String>,
     fails: u32,
+    /// The last step failed (counted at the next decision, at most once a second: a bot
+    /// that falls fails many steps in a row).
+    step_failed: bool,
+    last_fail: u64,
+    /// The phase the failures count for (a new phase starts from none).
+    counted: Phase,
+    /// Failed steps at the current frame, and frames given up (blocked by a mob, out of
+    /// view).
+    frame_fails: u32,
+    banned: Vec<BlockPos>,
     /// The running skill came from the task.
     inner_step: bool,
     looked_around: bool,
@@ -107,6 +117,11 @@ impl NetherTrip {
             exit: None,
             failure: None,
             fails: 0,
+            step_failed: false,
+            last_fail: 0,
+            counted: Phase::Prepare,
+            frame_fails: 0,
+            banned: Vec::new(),
             inner_step: false,
             looked_around: false,
         })
@@ -195,7 +210,7 @@ impl NetherTrip {
     /// Builds the frame block by block, then lights it.
     fn build(&mut self, ctx: &mut Ctx<'_>) -> Plan {
         if self.frame.is_none() {
-            self.frame = Frame::find(ctx.world, ctx.data);
+            self.frame = Frame::find(ctx.world, ctx.data, &self.banned);
             let Some(f) = self.frame else {
                 self.fails += 1;
                 return Plan::Skill(Box::new(Explore::surface(12, 1)));
@@ -208,6 +223,19 @@ impl NetherTrip {
         let Some(f) = self.frame else {
             return Plan::Wait;
         };
+        if self.frame_fails >= 4 {
+            // Something keeps the frame from going up here (an animal in the way, a face
+            // out of view): another place; the obsidian placed here is mined again.
+            ctx.out
+                .decide(format!("nether: giving up the frame at {}", f.origin));
+            self.banned.push(f.origin);
+            self.frame = None;
+            self.frame_fails = 0;
+            return Plan::Wait;
+        }
+        if let Some(plant) = f.to_clear(ctx.world) {
+            return Plan::Skill(Box::new(crate::skills::MineBlock::new(plant)));
+        }
         let feet = ctx.world.feet();
         let Some((cell, kind, height)) = f.next_cell(ctx.world) else {
             // Complete: down to the ground in front and light it.
@@ -309,6 +337,20 @@ impl Goal for NetherTrip {
 
     fn next(&mut self, ctx: &mut Ctx<'_>) -> Plan {
         self.inner_step = false;
+        if self.counted != self.phase {
+            self.counted = self.phase;
+            self.fails = 0;
+        }
+        if std::mem::take(&mut self.step_failed) && ctx.tick >= self.last_fail + 20 {
+            self.last_fail = ctx.tick;
+            self.fails += 1;
+            if self.phase == Phase::Prepare {
+                self.caster.failed();
+                if self.frame.is_some() {
+                    self.frame_fails += 1;
+                }
+            }
+        }
         if self.fails >= STUBBORN * 3 {
             return Plan::Failed("too many failed steps on the way".to_owned());
         }
@@ -334,6 +376,7 @@ impl Goal for NetherTrip {
                     ctx.out
                         .decide(format!("nether: a lit portal at {p}, going through"));
                     self.phase = Phase::Enter;
+                    self.fails = 0;
                     return Plan::Wait;
                 }
                 if !is_overworld(ctx.world) {
@@ -379,10 +422,7 @@ impl Goal for NetherTrip {
             return;
         }
         if matches!(status, Status::Failed(_)) {
-            self.fails += 1;
-            if self.phase == Phase::Prepare {
-                self.caster.failed();
-            }
+            self.step_failed = true;
         }
     }
 

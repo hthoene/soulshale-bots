@@ -58,6 +58,14 @@ fn is_air(s: soulbot_data::BlockState) -> bool {
     matches!(soulbot_data::block_name(s.block().0), "air" | "cave_air")
 }
 
+/// Air, or a plant broken with a punch (grass, flowers): a player clears it away.
+fn clearable(s: soulbot_data::BlockState) -> bool {
+    is_air(s)
+        || (s.has(soulbot_data::tables::block::flags::REPLACEABLE)
+            && s.fluid_state().is_empty()
+            && s.misc().destroy_speed == 0.0)
+}
+
 fn solid(s: soulbot_data::BlockState) -> bool {
     soulbot_path::standable(s) && s.fluid_state().is_empty()
 }
@@ -93,6 +101,12 @@ impl Frame {
         })
     }
 
+    /// A plant inside the frame to break first (a portal needs air inside).
+    pub fn to_clear(&self, world: &World) -> Option<BlockPos> {
+        self.inside()
+            .find(|&p| world.state(p).is_some_and(|s| !is_air(s)))
+    }
+
     /// Whether a portal burns inside.
     pub fn lit(&self, world: &World) -> bool {
         let portal = soulbot_data::block("nether_portal");
@@ -112,7 +126,7 @@ impl Frame {
             for j in 0..5 {
                 let corner = (i == 0 || i == 3) && (j == 0 || j == 4);
                 let ok = state(self.cell(i, j))
-                    .is_some_and(|s| is_air(s) || (corner && s.fluid_state().is_empty()));
+                    .is_some_and(|s| clearable(s) || (corner && s.fluid_state().is_empty()));
                 if !ok {
                     return false;
                 }
@@ -128,15 +142,18 @@ impl Frame {
             )
     }
 
-    /// The nearest place for a frame within a few blocks of the bot, on its level or one
-    /// above or below.
-    pub fn find(world: &World, data: &soulbot_data::GameData) -> Option<Self> {
+    /// The nearest place for a frame within a few blocks of the bot, on its level or up to
+    /// two above or below, not at one of the `banned` origins.
+    pub fn find(world: &World, data: &soulbot_data::GameData, banned: &[BlockPos]) -> Option<Self> {
         let feet = world.feet();
         let mut best: Option<(i64, Self)> = None;
-        for dy in [0, -1, 1] {
-            for dx in -6..=6 {
-                for dz in -6..=6 {
+        for dy in [0, -1, 1, -2, 2] {
+            for dx in -8..=8 {
+                for dz in -8..=8 {
                     let origin = feet.offset(dx, dy, dz);
+                    if banned.contains(&origin) {
+                        continue;
+                    }
                     for (axis, front) in [
                         ((1, 0), (0, -1)),
                         ((1, 0), (0, 1)),

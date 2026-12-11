@@ -104,6 +104,26 @@ pub fn nearest_block(
                 water(side) && water(side.up())
             })
     };
+    // Over a drop: its item would fall far or into lava, and the hole it leaves is a way
+    // down (a floor block over the Nether's lava sea); and lava beside it runs into the hole.
+    let lava = |p: BlockPos| {
+        soulbot_world::BlockView::state(ctx.world, p)
+            .is_some_and(|s| soulbot_data::block_name(s.block().0) == "lava")
+    };
+    let over_drop = |p: &BlockPos| {
+        let open_below = (1..=4)
+            .map(|d| p.offset(0, -d, 0))
+            .take_while(|b| {
+                soulbot_world::BlockView::state(ctx.world, *b)
+                    .is_some_and(|s| s.collision_shape().is_empty())
+            })
+            .collect::<Vec<_>>();
+        open_below.len() == 4
+            || open_below.iter().any(|b| lava(*b))
+            || [(1, 0), (-1, 0), (0, 1), (0, -1)]
+                .iter()
+                .any(|&(x, z)| lava(p.offset(x, 0, z)))
+    };
     // Like a player: one at hand before one far below (no digging forty blocks down for a
     // log when a tree stands a little farther away).
     let feet = ctx.world.feet();
@@ -139,7 +159,7 @@ pub fn nearest_block(
     ctx.world
         .find_blocks(feet, radius, CANDIDATES + ctx.avoid.len(), pred)
         .into_iter()
-        .filter(|p| !avoided(p) && !submerged(p))
+        .filter(|p| !avoided(p) && !submerged(p) && !over_drop(p))
         .min_by(|a, b| cost(a).total_cmp(&cost(b)))
 }
 

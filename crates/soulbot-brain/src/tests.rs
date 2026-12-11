@@ -407,10 +407,11 @@ fn chance_drops_are_mined_when_nothing_drops_them_for_sure() {
 
 #[test]
 fn planner_leaves_blocks_under_water() {
-    // A pool over the stone around the bot, dry stone only at the edge (x = -8).
+    // A pool over the stone around the bot, dry stone only at the edge (x = -8); a second
+    // layer below, so no block is over a drop.
     let mut blocks: Vec<_> = ground(64)
         .into_iter()
-        .filter(|(p, _)| p.y == 64 && (p.x != 0 || p.z != 0))
+        .filter(|(p, _)| p.y == 63 || (p.y == 64 && (p.x != 0 || p.z != 0)))
         .collect();
     for x in -7..8 {
         for z in -8..8 {
@@ -432,6 +433,33 @@ fn planner_leaves_blocks_under_water() {
     };
     let target = s.target().expect("mining a block");
     assert_eq!(target.x, -8, "{target:?} is under water");
+}
+
+#[test]
+fn planner_leaves_floor_blocks_over_lava() {
+    // A one-block floor over a lava sea (the Nether), solid below only at the edge (x = -8):
+    // a block whose hole would open onto the lava is left alone.
+    let mut blocks: Vec<_> = ground(64)
+        .into_iter()
+        .filter(|(p, _)| p.y == 64 || (p.y == 63 && p.x == -8))
+        .collect();
+    for x in -7..8 {
+        for z in -8..8 {
+            blocks.push((BlockPos::new(x, 63, z), "lava"));
+        }
+    }
+    let mut w = air_world(&blocks);
+    w.inventory
+        .set(slot::HOTBAR, ItemStack::new(item("wooden_pickaxe"), 1));
+    let body = body_at(&mut w, [0.5, 65.0, 0.5]);
+    let next = with_ctx(&w, &body, 1, &[], |ctx| {
+        next_step(ctx, item("cobblestone"), 1)
+    });
+    let Next::Do(s) = next else {
+        panic!("expected a step, got {next:?}")
+    };
+    let target = s.target().expect("mining a block");
+    assert_eq!(target.x, -8, "{target:?} is over the lava");
 }
 
 #[test]
