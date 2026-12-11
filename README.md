@@ -10,7 +10,7 @@ behave differently is reported.
 Bots are controlled from the command line, over a JSON API (TCP or HTTP) or as an MCP server,
 so an AI assistant can spawn bots, give them goals, read their chat and look through their eyes.
 
-Targets the newest Minecraft Java version (currently 26.3). Licence: Apache 2.0.
+Targets the newest Minecraft Java version (currently 26.4). Licence: Apache 2.0.
 
 ## Quick start
 
@@ -25,7 +25,7 @@ server jar and generates the block, item and entity tables with Mojang's data ge
 (and, when no JDK 25 is installed, a pinned JDK) is downloaded once and cached; nothing of
 Mojang's data is part of this repository. Set `SOULBOT_SERVER_JAR` to use a jar you have.
 
-The server must run with `online-mode=false` (bots have no Mojang accounts). In 26.3 the
+The server must run with `online-mode=false` (bots have no Mojang accounts). Since 26.3 the
 whitelist is on by default: set `white-list=false` or whitelist the bot names.
 
 ## Goals
@@ -397,6 +397,22 @@ causes of hangs, and the findings: a task that succeeds on Vanilla but not on th
 server (or the other way round, at least two attempts each and half the success rate apart)
 is a server finding, one that fails on both a bot finding, one that takes twice as long a
 `slower` one. With `--out` it writes `<date>.json` and `<date>.md`.
+
+### Closed arena
+
+`scripts/arena/arena.sh` sets up a permanent comparison on one Linux host with systemd: a
+Soulshale server (profile `vanilla`) and a real Vanilla server with the same seed, both bound to
+the loopback address with a whitelist of the bot names only, and the same task rotation on both
+(`Arena01`, `Arena02`, …: the same names give each pair of bots the same seed and task order).
+`install` creates the user, the units and the first world; `reset [seed]` archives the results
+and starts a fresh world with a new seed on both sides (weekly by timer, so resources near spawn
+do not run out and results stay comparable); `update` takes over a new Soulshale build from a
+path kept current by something else; `report` writes the comparison of the last day and of the
+whole world (`reports/day`, `reports/world`) and, for every task that fails on one side only,
+the failed attempts and hang reports of that side (`findings/seed<seed>/<task>.json`). All of it
+runs in one slice with the lowest CPU and IO weight at idle priority, and `yield` freezes the
+slice while a more important job works (a directory exists or a unit uses CPU). Settings go to
+`/etc/soulbot-arena.conf` (ports, bot count, Vanilla jar and heap, memory limit, yield signals).
 
 ## Inventory and food
 
