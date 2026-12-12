@@ -438,6 +438,10 @@ const LOOK_RADIUS: i32 = 40;
 const TICKS_PER_BLOCK: u32 = 12;
 /// Failed headings before the exploration ends.
 const MAX_HEADINGS: u32 = 6;
+/// Failed dry headings after which a leg may swim.
+const WET_AFTER: u32 = 3;
+/// How far a swimming bot looks for land.
+const SHORE_RADIUS: i32 = 24;
 /// Headings tried for one leg before one with water at its end is taken anyway.
 const CANDIDATES: u32 = 8;
 
@@ -514,6 +518,36 @@ impl Explore {
     }
 }
 
+/// The land a swimming bot gets out onto: a standable block with dry feet within
+/// [`SHORE_RADIUS`], the nearest one, with those ahead (the way it swims) counting closer, so
+/// it reaches the far shore rather than turning back.
+fn shore(ctx: &Ctx<'_>) -> Option<BlockPos> {
+    let feet = ctx.world.feet();
+    let yaw = f64::from(ctx.body.yaw).to_radians();
+    let (fx, fz) = (-yaw.sin(), yaw.cos());
+    let mut best: Option<(f64, BlockPos)> = None;
+    for dy in -2..=3 {
+        for dx in -SHORE_RADIUS..=SHORE_RADIUS {
+            for dz in -SHORE_RADIUS..=SHORE_RADIUS {
+                let p = feet.offset(dx, dy, dz);
+                let dry = ctx
+                    .world
+                    .state(p)
+                    .is_some_and(|s| s.fluid_state().is_empty());
+                if !dry || !soulbot_path::can_stand(ctx.world, ctx.data, p) {
+                    continue;
+                }
+                let (x, z) = (f64::from(dx), f64::from(dz));
+                let score = x.hypot(z) - 0.5 * (x * fx + z * fz);
+                if best.is_none_or(|(b, _)| score < b) {
+                    best = Some((score, p));
+                }
+            }
+        }
+    }
+    best.map(|(_, p)| p)
+}
+
 /// Whether the first block from above around `p`'s height (16 up and down) is water: a lake
 /// or the sea there. Unknown (not loaded) counts as dry.
 fn ground_is_water(ctx: &Ctx<'_>, p: BlockPos) -> bool {
@@ -572,10 +606,17 @@ impl Skill for Explore {
                         [usize::try_from(ctx.rng.below(4)).unwrap_or(0)];
                     PathGoal::Block(feet.offset(dx * self.distance, 0, dz * self.distance))
                 }
+                None if ctx.body.in_water => match shore(ctx) {
+                    // In the water: out onto land first, on the side the bot swims to.
+                    Some(p) => PathGoal::Block(p),
+                    None => self.surface_leg(ctx),
+                },
                 None => self.surface_leg(ctx),
             };
             let walk = GoTo::new(goal, "explore");
-            self.walk = Some(if self.deep.is_none() {
+            // Dry legs while there are dry headings; on an island or a coast with water all
+            // around, swimming is the way on.
+            self.walk = Some(if self.deep.is_none() && self.failed < WET_AFTER {
                 walk.dry()
             } else {
                 walk
