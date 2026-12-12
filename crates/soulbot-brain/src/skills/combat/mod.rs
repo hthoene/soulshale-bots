@@ -1126,11 +1126,14 @@ impl Fight {
             && tactics::jump_for_crit(seen.style, ready_in, seen.reach, ctx.body.on_ground);
         c.jump = crit_jump || (ctx.body.horizontal_collision && fwd > 0.0) || ctx.body.in_water;
         if self.under_water {
-            // Swim to the mob's height: up with the jump key, down with sneak.
+            // Swim to the mob's height: up with the jump key, down with sneak. Short of
+            // air, the head stays up until the lungs are filled again (diving back at once
+            // only hands the fight to the surfacing reflex, back and forth).
             let dy = seen.look[1] - (ctx.body.pos[1] + 0.9);
+            let breathe = ctx.world.player.air < 2 * crate::LOW_AIR;
             c.sprint = false;
-            c.jump = dy > 0.3 || (ctx.body.horizontal_collision && fwd > 0.0);
-            c.sneak = dy < -0.8;
+            c.jump = breathe || dy > 0.3 || (ctx.body.horizontal_collision && fwd > 0.0);
+            c.sneak = !breathe && dy < -0.8;
         }
     }
 }
