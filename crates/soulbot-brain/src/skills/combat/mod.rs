@@ -790,7 +790,10 @@ impl Fight {
         if matches!(self.using, Using::Bow(_)) {
             self.release(ctx);
         }
-        if let Some(w) = gear::best_weapon(ctx.world)
+        // While a built way is in charge, its pickaxe and blocks keep the hand; the weapon
+        // comes out once the target is in a straight line again.
+        if self.walk.is_none()
+            && let Some(w) = gear::best_weapon(ctx.world)
             && util::hold(ctx, |i| i == w) == Held::Pending
         {
             return Status::Running;
