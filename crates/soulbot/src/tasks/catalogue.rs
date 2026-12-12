@@ -69,6 +69,9 @@ pub struct Situation {
     pub blaze_powder: u32,
     pub ender_pearls: u32,
     pub eyes: u32,
+    /// Hurt or hungry with nothing safe to eat: food comes before any other task, as for a
+    /// player (natural regeneration needs a full food bar).
+    pub needs_food: bool,
 }
 
 impl Situation {
@@ -281,9 +284,10 @@ pub fn by_id(id: &str) -> Option<&'static Task> {
     TASKS.iter().find(|t| t.id == id)
 }
 
-/// Picks the next task: seeded by the rotation's seed and index, weighted, among those whose
-/// condition holds, never the same as the last one when there is another; `only` limits the
-/// choice to these ids.
+/// Picks the next task: food first when the bot needs it (not twice in a row: a food task
+/// that failed is not repeated at once), else seeded by the rotation's seed and index,
+/// weighted, among those whose condition holds, never the same as the last one when there is
+/// another; `only` limits the choice to these ids.
 pub fn pick(
     seed: u64,
     index: u64,
@@ -292,6 +296,13 @@ pub fn pick(
     only: &[String],
 ) -> Option<&'static Task> {
     let allowed = |t: &&Task| only.is_empty() || only.iter().any(|o| o == t.id);
+    if s.needs_food
+        && !s.away
+        && last != Some("food")
+        && let Some(food) = TASKS.iter().filter(allowed).find(|t| t.id == "food")
+    {
+        return Some(food);
+    }
     let mut open: Vec<&Task> = TASKS
         .iter()
         .filter(allowed)

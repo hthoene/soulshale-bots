@@ -75,6 +75,7 @@ impl Bot {
             "seed": self.cfg.seed,
             "tick": self.tick,
             "pos": self.body.pos.map(round),
+            "in_water": self.body.in_water,
             "health": p.health,
             "food": p.food,
             "saturation": p.saturation,

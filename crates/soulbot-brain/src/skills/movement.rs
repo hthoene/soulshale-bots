@@ -38,7 +38,13 @@ pub struct GoTo {
     avoid: Vec<(BlockPos, BlockPos)>,
     digger: Option<Digger>,
     place_wait: u32,
+    /// Refuse a path that swims more than [`DRY_SWIM`] blocks from dry land (exploring has
+    /// no fixed target: another way is as good, and a player does not swim for nothing).
+    dry: bool,
 }
+
+/// Blocks of swimming a dry walk still accepts (a creek, a puddle).
+const DRY_SWIM: usize = 4;
 
 impl GoTo {
     pub fn new(goal: PathGoal, label: impl Into<String>) -> Self {
@@ -57,7 +63,15 @@ impl GoTo {
             avoid: Vec::new(),
             digger: None,
             place_wait: 0,
+            dry: false,
         }
+    }
+
+    /// No swimming beyond a few blocks from dry land: such a path fails instead.
+    #[must_use]
+    pub fn dry(mut self) -> Self {
+        self.dry = true;
+        self
     }
 
     /// Only walking: no digging, no building (fleeing, following).
@@ -105,6 +119,16 @@ impl GoTo {
         }
         if path.steps.is_empty() && !path.complete {
             return Err(format!("no path from {start} ({} nodes)", path.expanded));
+        }
+        if self.dry && !ctx.body.in_water {
+            let swim = path
+                .steps
+                .iter()
+                .filter(|s| ctx.world.state(s.to).is_some_and(soulbot_path::is_water))
+                .count();
+            if swim > DRY_SWIM {
+                return Err(format!("the way swims {swim} blocks: wet"));
+            }
         }
         self.explain_water(ctx, start, &path);
         ctx.out.note(format!(
@@ -391,7 +415,9 @@ impl Skill for GoTo {
     }
 }
 
-/// Walks off in a seeded random direction to find new terrain.
+/// Walks off to find new terrain like a player: on along the way it faces (a seeded drift
+/// to the side), so legs after each other lead somewhere instead of back and forth; never
+/// towards open water, and a leg whose way would swim far takes another heading.
 #[derive(Debug)]
 pub struct Explore {
     distance: i32,
@@ -402,12 +428,18 @@ pub struct Explore {
     /// Stop as soon as one of these blocks is known within [`LOOK_RADIUS`].
     look_for: Vec<u16>,
     ticks: u32,
+    /// Headings that failed (wet or no way), so the next leg turns further.
+    failed: u32,
 }
 
 /// How far an exploring bot checks for what it looks for.
 const LOOK_RADIUS: i32 = 40;
 /// Ticks per block a leg may take before a new direction is chosen.
 const TICKS_PER_BLOCK: u32 = 12;
+/// Failed headings before the exploration ends.
+const MAX_HEADINGS: u32 = 6;
+/// Headings tried for one leg before one with water at its end is taken anyway.
+const CANDIDATES: u32 = 8;
 
 impl Explore {
     /// Explores on the surface for `legs` legs of `distance` blocks.
@@ -420,6 +452,7 @@ impl Explore {
             deep: None,
             look_for: Vec::new(),
             ticks: 0,
+            failed: 0,
         }
     }
 
@@ -440,8 +473,59 @@ impl Explore {
             deep: Some(y),
             look_for: Vec::new(),
             ticks: 0,
+            failed: 0,
         }
     }
+
+    /// Whether what the exploration looks for is found: the same choice the planner makes
+    /// (not avoided, not under water, not over a drop), so a block the planner will not take
+    /// does not end the exploration only to start another one in a new direction.
+    fn found(&self, ctx: &Ctx<'_>) -> bool {
+        let wanted = &self.look_for;
+        util::nearest_block(ctx, LOOK_RADIUS, |s| wanted.contains(&s.block().0)).is_some()
+    }
+
+    /// The next surface leg: the way the bot faces, turned by a seeded angle that grows with
+    /// each failed heading; a point whose ground is water is skipped while another is left.
+    fn surface_leg(&self, ctx: &mut Ctx<'_>) -> PathGoal {
+        let feet = ctx.world.feet();
+        let d = f64::from(self.distance);
+        // Minecraft yaw: 0 faces +z, 90 faces -x.
+        let facing = f64::from(ctx.body.yaw).to_radians();
+        let spread = (0.6 + 0.6 * f64::from(self.failed)).min(std::f64::consts::PI);
+        let mut pick = None;
+        for i in 0..CANDIDATES {
+            let a = facing + ctx.rng.range_f64(-spread, spread);
+            let x = feet.x + soulbot_net::floor_i32(-a.sin() * d);
+            let z = feet.z + soulbot_net::floor_i32(a.cos() * d);
+            let p = BlockPos::new(x, feet.y, z);
+            let wet = ground_is_water(ctx, p);
+            if pick.is_none() || !wet {
+                pick = Some(p);
+            }
+            if !wet || i + 1 == CANDIDATES {
+                break;
+            }
+        }
+        let p = pick.unwrap_or(feet);
+        // Arriving near the point still means a few blocks walked (a short leg would else
+        // count as arrived where it starts).
+        PathGoal::Near(p, (d / 2.0).min(8.0))
+    }
+}
+
+/// Whether the first block from above around `p`'s height (16 up and down) is water: a lake
+/// or the sea there. Unknown (not loaded) counts as dry.
+fn ground_is_water(ctx: &Ctx<'_>, p: BlockPos) -> bool {
+    (-16..=16)
+        .rev()
+        .map(|dy| p.offset(0, dy, 0))
+        .find_map(|q| {
+            let s = ctx.world.state(q)?;
+            (!s.collision_shape().is_empty() || !s.fluid_state().is_empty())
+                .then(|| soulbot_path::is_water(s))
+        })
+        .unwrap_or(false)
 }
 
 impl Skill for Explore {
@@ -454,16 +538,11 @@ impl Skill for Explore {
 
     fn tick(&mut self, ctx: &mut Ctx<'_>) -> Status {
         self.ticks += 1;
-        if !self.look_for.is_empty() && self.ticks.is_multiple_of(20) {
-            let wanted = &self.look_for;
-            let found = ctx
-                .world
-                .find_blocks(ctx.world.feet(), LOOK_RADIUS, 1, |s| {
-                    wanted.contains(&s.block().0)
-                });
-            if !found.is_empty() {
-                return Status::Done;
+        if !self.look_for.is_empty() && self.ticks.is_multiple_of(20) && self.found(ctx) {
+            if let Some(w) = self.walk.as_mut() {
+                w.cancel(ctx);
             }
+            return Status::Done;
         }
         // Tunnels are dug block by block: much slower than walking, plus the way down.
         let per_block = if self.deep.is_some() {
@@ -493,22 +572,31 @@ impl Skill for Explore {
                         [usize::try_from(ctx.rng.below(4)).unwrap_or(0)];
                     PathGoal::Block(feet.offset(dx * self.distance, 0, dz * self.distance))
                 }
-                None => {
-                    let a = ctx.rng.range_f64(0.0, std::f64::consts::TAU);
-                    let d = f64::from(self.distance);
-                    let x = feet.x + soulbot_net::floor_i32(a.cos() * d);
-                    let z = feet.z + soulbot_net::floor_i32(a.sin() * d);
-                    // Arriving near the point still means a few blocks walked (a short leg
-                    // would else count as arrived where it starts).
-                    PathGoal::Near(BlockPos::new(x, feet.y, z), (d / 2.0).min(8.0))
-                }
+                None => self.surface_leg(ctx),
             };
-            self.walk = Some(GoTo::new(goal, "explore"));
+            let walk = GoTo::new(goal, "explore");
+            self.walk = Some(if self.deep.is_none() {
+                walk.dry()
+            } else {
+                walk
+            });
         }
-        if let Some(w) = self.walk.as_mut()
-            && w.tick(ctx) != Status::Running
-        {
-            self.walk = None;
+        if let Some(w) = self.walk.as_mut() {
+            match w.tick(ctx) {
+                Status::Running => {}
+                Status::Done => self.walk = None,
+                Status::Failed(why) => {
+                    self.walk = None;
+                    // Wet or no way: another heading for this leg, turning further each time.
+                    self.failed += 1;
+                    if self.failed > MAX_HEADINGS {
+                        return Status::Failed(format!("no way to explore: {why}"));
+                    }
+                    ctx.out
+                        .note(format!("explore: {why}, turning to another heading"));
+                    self.legs -= 1;
+                }
+            }
         }
         Status::Running
     }

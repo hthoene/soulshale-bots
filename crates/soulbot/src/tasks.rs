@@ -21,7 +21,7 @@ use tokio::sync::broadcast;
 
 use crate::fleet::Fleet;
 use catalogue::Situation;
-use watch::{Sample, Stuck, Watch};
+use watch::{Sample, Stats, Stuck, Watch};
 
 /// Time between two looks at the bot.
 const POLL: Duration = Duration::from_secs(2);
@@ -68,6 +68,38 @@ struct Current {
     deaths: u32,
     /// Ticks into the task when the running recovery (getting out of a hole) started.
     recovering: Option<u64>,
+    /// How the time was spent so far.
+    #[serde(default)]
+    stats: Stats,
+    /// Where the bot stood and how many armour pieces it wore when the task started: the
+    /// evidence a success is checked against.
+    #[serde(default)]
+    from: Option<[f64; 3]>,
+    #[serde(default)]
+    worn: Option<u32>,
+}
+
+/// Hurt without healing (health at most 10, food below 18) or hungry (food at most 6), and
+/// nothing safe to eat carried: the same rule the bot's own hunger follows.
+fn needs_food(status: &Value, totals: &Map<String, Value>) -> bool {
+    let health = status.get("health").and_then(Value::as_f64).unwrap_or(20.0);
+    let food = status.get("food").and_then(Value::as_i64).unwrap_or(20);
+    let carries = totals.iter().any(|(k, n)| {
+        n.as_u64().unwrap_or(0) > 0
+            && soulbot_data::item(k).is_some_and(|i| soulbot_brain::util::safe_food_value(i) > 0)
+    });
+    let hurt = health <= f64::from(soulbot_brain::hunger::HURT)
+        && food < i64::from(soulbot_brain::hunger::HEALS);
+    (hurt || food <= i64::from(soulbot_brain::hunger::HUNGRY)) && !carries
+}
+
+fn pos_of(status: &Value) -> Option<[f64; 3]> {
+    let p = status.get("pos")?.as_array()?;
+    Some([
+        p.first()?.as_f64()?,
+        p.get(1)?.as_f64()?,
+        p.get(2)?.as_f64()?,
+    ])
 }
 
 fn unix() -> u64 {
@@ -145,6 +177,7 @@ pub async fn run(fleet: &Arc<Fleet>, spec: &TasksSpec) -> Result<(), String> {
             c.ticks / 20
         );
         r.watch.deaths = c.deaths;
+        r.watch.stats = c.stats.clone();
     }
     loop {
         if spec.count.is_some_and(|n| r.done >= n) {
@@ -322,6 +355,7 @@ impl Runner<'_> {
             blaze_powder: count("blaze_powder"),
             ender_pearls: count("ender_pearl"),
             eyes: count("ender_eye"),
+            needs_food: needs_food(status, &totals),
         };
         (s, totals)
     }
@@ -375,6 +409,9 @@ impl Runner<'_> {
             stuck: 0,
             deaths: 0,
             recovering: None,
+            stats: Stats::default(),
+            from: pos_of(status),
+            worn: Some(s.armour_worn),
         });
         self.watch = Watch::default();
         self.give_current().await;
@@ -418,10 +455,16 @@ impl Runner<'_> {
             return;
         }
         if let Some((result, reason)) = ended {
-            let result = if result == "done" && c.ticks < TRIVIAL_TICKS {
-                "trivial"
+            let (result, reason) = if result == "done" && c.ticks < TRIVIAL_TICKS {
+                ("trivial", reason)
+            } else if result == "done" {
+                // The bot's own word is not enough: what it was to get has to be there.
+                match self.evidence(&c, status).await {
+                    Ok(()) => ("done", reason),
+                    Err(why) => ("unverified", Some(why)),
+                }
             } else {
-                result
+                (result, reason)
             };
             self.finish(result, reason, &c);
             return;
@@ -441,8 +484,69 @@ impl Runner<'_> {
             return;
         }
         let sample = self.sample(status, c.ticks).await;
-        if let Some(st) = self.watch.sample(&sample) {
+        let st = self.watch.sample(&sample);
+        if let Some(cur) = self.state.current.as_mut() {
+            cur.stats = self.watch.stats.clone();
+        }
+        if let Some(st) = st {
             self.stuck(st, status).await;
+        }
+    }
+
+    /// Checks a success the bot reports against what the runner sees itself: the items in
+    /// the inventory, the armour worn, the distance from the start. Goals without such a
+    /// check (a kill, a trade, a build) count on the bot's word.
+    async fn evidence(&self, c: &Current, status: &Value) -> Result<(), String> {
+        let g = &c.goal;
+        let kind = g.get("type").and_then(Value::as_str).unwrap_or("");
+        match kind {
+            "obtain" => {
+                let item = g.get("item").and_then(Value::as_str).unwrap_or("");
+                let want = g.get("count").and_then(Value::as_u64).unwrap_or(1);
+                let inv = self.call("inventory", json!({})).await?;
+                let have = inv
+                    .get("totals")
+                    .and_then(|t| t.get(item))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                if have >= want {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "reported done, but carries {have} of {want} {item}"
+                    ))
+                }
+            }
+            "armour" => {
+                let pieces = u32::try_from(g.get("pieces").and_then(Value::as_u64).unwrap_or(1))
+                    .unwrap_or(1);
+                let (s, _) = self.situation(status).await;
+                let before = c.worn.unwrap_or(0);
+                if s.armour_worn >= (before + pieces).min(4) {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "reported done, but wears {} pieces (had {before})",
+                        s.armour_worn
+                    ))
+                }
+            }
+            "travel" => {
+                let want = g.get("distance").and_then(Value::as_f64).unwrap_or(0.0);
+                let got = match (c.from, pos_of(status)) {
+                    (Some(a), Some(b)) => (a[0] - b[0]).hypot(a[2] - b[2]),
+                    _ => return Err("no start position to check the distance".to_owned()),
+                };
+                // Some slack: the goal counts the way, the check the straight line.
+                if got >= want * 0.8 {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "reported done, but is {got:.0} of {want:.0} blocks away"
+                    ))
+                }
+            }
+            _ => Ok(()),
         }
     }
 
@@ -462,6 +566,7 @@ impl Runner<'_> {
             .unwrap_or_default();
         Sample {
             ticks,
+            in_water: status.get("in_water").and_then(Value::as_bool) == Some(true),
             pos,
             health: status.get("health").and_then(Value::as_f64).unwrap_or(20.0),
             reflex: status
@@ -556,6 +661,10 @@ impl Runner<'_> {
             "wall_seconds": unix().saturating_sub(c.started),
             "deaths": c.deaths,
             "stuck": c.stuck,
+            "water_seconds": c.stats.water / 20,
+            "aimless_seconds": c.stats.aimless / 20,
+            "walked": c.stats.walked.round(),
+            "explores": c.stats.explores,
         });
         println!(
             "[tasks] {} {}: {result} after {} s{}",

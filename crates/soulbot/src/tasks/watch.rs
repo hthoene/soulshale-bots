@@ -28,12 +28,20 @@ const SPIRAL_SWITCHES: usize = 4;
 const DEATHS: u32 = 3;
 /// Log events kept for the report.
 const KEEP: usize = 40;
+/// The window aimlessness is judged in (one minute).
+const MINUTE: u64 = 1200;
+/// Blocks walked in a minute below which the bot is not wandering (working in one place).
+const WANDER: f64 = 16.0;
+/// Explorations started in a minute that are a thrash (new headings every few seconds).
+const THRASH: u32 = 4;
+/// Aimless minutes in a row that are a hang.
+const AIMLESS_MINUTES: u32 = 3;
 
 /// A sign of a hang.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Stuck {
     /// `no_progress`, `repeated_failure`, `path_failure`, `loop`, `health_spiral`, `deaths`,
-    /// `action_loop`.
+    /// `action_loop`, `aimless`.
     pub cause: &'static str,
     pub detail: String,
 }
@@ -47,6 +55,32 @@ pub struct Sample {
     pub health: f64,
     pub reflex: Option<String>,
     pub totals: Map<String, Value>,
+    pub in_water: bool,
+}
+
+/// How a task's time was spent, from the samples (kept over recoveries and restarts).
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Stats {
+    /// Ticks in water.
+    pub water: u64,
+    /// Ticks in aimless minutes: walking back and forth (much walked, little got away) or
+    /// starting explorations again and again, with no item gained or used.
+    pub aimless: u64,
+    /// Blocks walked (between samples, straight lines).
+    pub walked: f64,
+    /// Explorations started.
+    pub explores: u32,
+}
+
+/// The minute being judged.
+#[derive(Debug, Default)]
+struct Minute {
+    start: u64,
+    from: Option<[f64; 3]>,
+    walked: f64,
+    explores: u32,
+    changed: bool,
+    rested: bool,
 }
 
 #[derive(Debug, Default)]
@@ -61,6 +95,12 @@ pub struct Watch {
     now: u64,
     /// The bot's last report of an action repeated without effect, not yet a sign.
     hang: Option<String>,
+    pub stats: Stats,
+    minute: Minute,
+    last_pos: Option<[f64; 3]>,
+    last_ticks: Option<u64>,
+    /// Aimless minutes in a row.
+    aimless_run: u32,
 }
 
 /// A decision text without its parenthesised parts (node counts, ticks), so the same step on
@@ -83,10 +123,12 @@ impl Watch {
     /// Starts over (a new task, or after a recovery): what happened before does not count.
     pub fn reset(&mut self, ticks: u64) {
         let deaths = self.deaths;
+        let stats = std::mem::take(&mut self.stats);
         *self = Self {
             changed_at: ticks,
             now: ticks,
             deaths,
+            stats,
             ..Self::default()
         };
     }
@@ -96,6 +138,10 @@ impl Watch {
         match kind {
             "death" => self.deaths += 1,
             "hang" => self.hang = Some(text.to_owned()),
+            "decision" if text.ends_with(": start explore") => {
+                self.stats.explores += 1;
+                self.minute.explores += 1;
+            }
             _ => {}
         }
         self.events
@@ -128,6 +174,7 @@ impl Watch {
         if self.totals.as_ref() != Some(&s.totals) {
             if self.totals.is_some() {
                 self.changed_at = now;
+                self.minute.changed = true;
             }
             self.totals = Some(s.totals.clone());
         }
@@ -135,6 +182,10 @@ impl Watch {
         if resting {
             // Sitting out the night in a shelter or a bed is progress of its own.
             self.changed_at = now;
+            self.minute.rested = true;
+        }
+        if let Some(st) = self.tally(s) {
+            return Some(st);
         }
         if let Some(detail) = self.hang.take() {
             return Some(Stuck {
@@ -162,6 +213,61 @@ impl Watch {
                 "no {MOVED} blocks away and no item gained or used for {} s",
                 since / 20
             ),
+        })
+    }
+
+    /// Counts water time and walking, and judges each minute: aimless when nothing was
+    /// gained or used and the bot either walked back and forth (much walked, at most a third
+    /// of it got away) or started exploring again and again. Some minutes of that in a row
+    /// are a hang.
+    fn tally(&mut self, s: &Sample) -> Option<Stuck> {
+        let dt = self.last_ticks.map_or(0, |t| s.ticks.saturating_sub(t));
+        self.last_ticks = Some(s.ticks);
+        if s.in_water {
+            self.stats.water += dt;
+        }
+        if let (Some(a), Some(b)) = (self.last_pos, s.pos) {
+            let d = dist(a, b);
+            // A respawn or a teleport is no walk.
+            if d < 40.0 {
+                self.stats.walked += d;
+                self.minute.walked += d;
+            }
+        }
+        self.last_pos = s.pos;
+        if self.minute.from.is_none() {
+            self.minute.start = s.ticks;
+            self.minute.from = s.pos;
+            return None;
+        }
+        let span = s.ticks.saturating_sub(self.minute.start);
+        if span < MINUTE {
+            return None;
+        }
+        let m = std::mem::take(&mut self.minute);
+        self.minute.start = s.ticks;
+        self.minute.from = s.pos;
+        let net = match (m.from, s.pos) {
+            (Some(a), Some(b)) => dist(a, b),
+            _ => 0.0,
+        };
+        let back_and_forth = m.walked >= WANDER && net * 3.0 < m.walked;
+        let thrash = m.explores >= THRASH;
+        if m.changed || m.rested || !(back_and_forth || thrash) {
+            self.aimless_run = 0;
+            return None;
+        }
+        self.stats.aimless += span;
+        self.aimless_run += 1;
+        (self.aimless_run >= AIMLESS_MINUTES).then(|| {
+            self.aimless_run = 0;
+            Stuck {
+                cause: "aimless",
+                detail: format!(
+                    "{AIMLESS_MINUTES} min without gain: last minute walked {:.0} blocks, {:.0} away, {} explorations",
+                    m.walked, net, m.explores
+                ),
+            }
         })
     }
 

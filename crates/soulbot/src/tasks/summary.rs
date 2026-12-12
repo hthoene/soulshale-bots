@@ -26,8 +26,14 @@ struct Row {
     timeout: u64,
     stuck: u64,
     trivial: u64,
+    /// Reported done without the evidence (items, armour, distance) to show for it.
+    unverified: u64,
     deaths: u64,
     seconds: Vec<u64>,
+    /// Seconds of all attempts, and of them in aimless minutes and in water.
+    spent: u64,
+    aimless: u64,
+    water: u64,
     reasons: BTreeMap<String, u64>,
 }
 
@@ -55,7 +61,11 @@ impl Row {
             "timeout": self.timeout,
             "stuck": self.stuck,
             "trivial": self.trivial,
+            "unverified": self.unverified,
             "deaths": self.deaths,
+            "seconds": self.spent,
+            "aimless_seconds": self.aimless,
+            "water_seconds": self.water,
             "success_rate": (self.rate() * 100.0).round() / 100.0,
             "median_seconds": self.median(),
             "reasons": self.reasons,
@@ -100,9 +110,14 @@ fn collect(dirs: &[PathBuf], since: u64) -> BTreeMap<String, Server> {
                 row.trivial += 1;
                 continue;
             }
+            let n = |k: &str| t.get(k).and_then(Value::as_u64).unwrap_or(0);
             row.attempts += 1;
-            row.deaths += t.get("deaths").and_then(Value::as_u64).unwrap_or(0);
+            row.deaths += n("deaths");
+            row.spent += n("seconds");
+            row.aimless += n("aimless_seconds");
+            row.water += n("water_seconds");
             match result {
+                "unverified" => row.unverified += 1,
                 "done" => {
                     row.done += 1;
                     row.seconds
@@ -223,7 +238,12 @@ pub fn summarize(dirs: &[PathBuf], since: u64, until: u64) -> Value {
                     "failed": sum(&|r| r.failed),
                     "timeout": sum(&|r| r.timeout),
                     "stuck": sum(&|r| r.stuck),
+                    "trivial": sum(&|r| r.trivial),
+                    "unverified": sum(&|r| r.unverified),
                     "deaths": sum(&|r| r.deaths),
+                    "seconds": sum(&|r| r.spent),
+                    "aimless_seconds": sum(&|r| r.aimless),
+                    "water_seconds": sum(&|r| r.water),
                     "tasks": s.tasks.iter().map(|(k, r)| (k.clone(), r.json())).collect::<serde_json::Map<_, _>>(),
                     "stuck_causes": s.causes,
                     "top_hangs": hangs.iter().take(10).map(|((t, c, d), n)| json!({"task": t, "cause": c, "detail": d, "count": n})).collect::<Vec<_>>(),
@@ -249,18 +269,28 @@ pub fn markdown(summary: &Value) -> String {
         summary.get("from").unwrap_or(&Value::Null),
         summary.get("to").unwrap_or(&Value::Null)
     );
-    out.push_str("| Server | Tasks | Done | Failed | Timeout | Stuck | Deaths |\n|---|---|---|---|---|---|---|\n");
+    out.push_str("Done counts only with evidence (the items carried, the armour worn, the distance from the start); trivial tasks (done when given) are not attempts. Aimless: minutes without any item gained or used, walking back and forth or exploring again and again.\n\n");
+    out.push_str("| Server | Tasks | Done | Unverified | Failed | Timeout | Stuck | Trivial | Deaths | Aimless | In water |\n|---|---|---|---|---|---|---|---|---|---|---|\n");
     for (l, s) in servers {
         let n = |k: &str| s.get(k).and_then(Value::as_u64).unwrap_or(0);
+        let share = |k: &str| {
+            #[allow(clippy::cast_precision_loss, reason = "seconds of a day")]
+            let p = n(k) as f64 * 100.0 / n("seconds").max(1) as f64;
+            format!("{p:.0} %")
+        };
         let _ = writeln!(
             out,
-            "| {l} | {} | {} | {} | {} | {} | {} |",
+            "| {l} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
             n("attempts"),
             n("done"),
+            n("unverified"),
             n("failed"),
             n("timeout"),
             n("stuck"),
-            n("deaths")
+            n("trivial"),
+            n("deaths"),
+            share("aimless_seconds"),
+            share("water_seconds")
         );
     }
     let mut tasks: Vec<&String> = servers
