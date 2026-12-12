@@ -170,6 +170,39 @@ impl Output {
     }
 }
 
+/// A point straight ahead of the eyes along `yaw` and `pitch` (Vanilla's view vector).
+fn look_point(body: &Body, yaw: f32, pitch: f32) -> [f64; 3] {
+    let (y, p) = (f64::from(yaw).to_radians(), f64::from(pitch).to_radians());
+    let eye = body.eye();
+    let d = [-y.sin() * p.cos(), -p.sin(), y.cos() * p.cos()];
+    [
+        eye[0] + d[0] * 16.0,
+        eye[1] + d[1] * 16.0,
+        eye[2] + d[2] * 16.0,
+    ]
+}
+
+/// Never into a calm enderman's eyes (it turns on whoever stares at it): a look that would
+/// meet them goes below them, the way a player looks at the ground past an enderman. An
+/// aim held down like that is not "aimed" ([`Ctx::aimed`]), so a shot or a click waits until
+/// the enderman is out of the way.
+fn avert_enderman_gaze(ctx: &mut Ctx<'_>) {
+    let (yaw, pitch) = ctx.out.look.unwrap_or((ctx.body.yaw, ctx.body.pitch));
+    let stares =
+        |p: f32| crate::skills::stares_at_enderman(ctx, look_point(ctx.body, yaw, p), i32::MIN);
+    if !stares(pitch) {
+        return;
+    }
+    let lower = [12.0_f32, 25.0, 40.0, 60.0]
+        .into_iter()
+        .map(|down| (pitch + down).min(90.0))
+        .find(|&p| !stares(p))
+        .unwrap_or(90.0);
+    let steering = ctx.out.steering;
+    ctx.out.look = Some((yaw, lower));
+    ctx.out.steering = steering;
+}
+
 /// Ticks a humanlike bot rests after a finished step: mostly a brief moment, rarely a short
 /// look around. Kept well below the still moments of players (median 13 ticks, 90th
 /// percentile about 130): a bot that pauses that often makes visibly less progress.
@@ -704,6 +737,7 @@ impl Brain {
             self.avoid.push((p, ctx.tick + AVOID_TICKS));
         }
         self.keep = keep;
+        avert_enderman_gaze(ctx);
         let c = &mut ctx.out.controls;
         c.sneak |= self.toggles.sneak;
         c.sprint |= self.toggles.sprint;

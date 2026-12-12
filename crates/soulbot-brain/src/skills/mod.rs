@@ -22,7 +22,7 @@ pub use clutch::Clutch;
 pub(crate) use clutch::wanted as clutch_wanted;
 pub use combat::{
     Disengage, Fight, Retreat, Shelter, WayOut, assess, best_weapon, equip, fights_back, is_threat,
-    keep_calm, line_clear, tactics, wants_equip, wears_gold,
+    keep_calm, line_clear, stares_at_enderman, tactics, wants_equip, wears_gold,
 };
 pub use craft::{ChestTransfer, Craft, Smelt};
 pub use dig::{

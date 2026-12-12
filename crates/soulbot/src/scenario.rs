@@ -251,6 +251,22 @@ fn located(text: &str) -> Option<(i32, Option<i32>, i32)> {
     Some((x.parse().ok()?, y.parse().ok(), z.parse().ok()?))
 }
 
+/// Why a bot does not start the play session where the setup put it: dead (it died during
+/// the setup) or in another dimension (it respawned at the world spawn).
+fn misplaced(status: &Value, dimension: &str) -> Option<String> {
+    if status.get("dead").and_then(Value::as_bool) == Some(true)
+        || status
+            .get("health")
+            .and_then(Value::as_f64)
+            .is_some_and(|h| h <= 0.0)
+    {
+        return Some("dead at the start of the play session".to_owned());
+    }
+    let dim = status.get("dimension").and_then(Value::as_str)?;
+    (dim.trim_start_matches("minecraft:") != dimension)
+        .then(|| format!("in {dim} at the start of the play session, not in {dimension}"))
+}
+
 /// Per bot: how its goal ended.
 #[derive(Debug, Default, Clone)]
 struct Outcome {
@@ -434,8 +450,15 @@ impl<'a> Run<'a> {
             self.command(name, &sc.in_dim(&format!("tp @s {bx} {y} {z}")))
                 .await?;
             let [px, py, pz] = self.stand(name, [bx, y, z]).await?;
-            self.command(name, &sc.in_dim(&format!("tp @s {px}.5 {py} {pz}.5")))
-                .await?;
+            self.command(
+                name,
+                &sc.in_dim(&format!(
+                    "tp @s {} {py} {}",
+                    crate::centre(px),
+                    crate::centre(pz)
+                )),
+            )
+            .await?;
             self.outfit(name).await?;
         }
         if let Some(t) = sc.time {
@@ -449,6 +472,12 @@ impl<'a> Run<'a> {
         }
         for c in &sc.setup {
             self.command(lead, c).await?;
+        }
+        // The game mode last: until here every bot waits as a spectator (out of reach of the
+        // mobs around, which a bot in survival would have to fight before the play starts).
+        for name in &self.names {
+            self.command(name, &format!("gamemode {}", sc.game_mode))
+                .await?;
         }
         // Let the server apply the last commands before the bots leave.
         tokio::time::sleep(Duration::from_secs(2)).await;
@@ -497,7 +526,7 @@ impl<'a> Run<'a> {
         Err(format!("{name} did not respawn"))
     }
 
-    /// Items, armour, no effects and the scenario's game mode.
+    /// Items, armour and no effects (the game mode comes at the end of the setup).
     async fn outfit(&self, name: &str) -> Result<(), String> {
         self.command(name, "clear @s").await?;
         for item in &self.sc.items {
@@ -517,8 +546,7 @@ impl<'a> Run<'a> {
         self.command(name, "effect clear @s").await?;
         // The play session starts with the first hotbar slot in hand, as the recording assumes.
         self.call("select_slot", name, json!({"slot": 0})).await?;
-        self.command(name, &format!("gamemode {}", self.sc.game_mode))
-            .await
+        Ok(())
     }
 
     /// The scenario's target: fixed, or found with `/locate structure` by the first bot.
@@ -593,6 +621,13 @@ impl<'a> Run<'a> {
         // Only deaths from now on: the setup's own respawns are no result.
         self.rx = self.fleet.subscribe();
         let mut outcomes = vec![Outcome::default(); self.names.len()];
+        for (o, name) in outcomes.iter_mut().zip(&self.names) {
+            let s = self.status(name).await.unwrap_or_default();
+            if let Some(why) = misplaced(&s, &self.sc.dimension) {
+                o.result = Some(("setup_failed", Some(why)));
+                let _ = self.fleet.call("stop", json!({"bot": name})).await;
+            }
+        }
         let lead = self.names[0].clone();
         let first_tick = self
             .status(&lead)
@@ -726,6 +761,20 @@ mod tests {
         );
         assert_eq!(located("at [1, 2, 3]"), Some((1, Some(2), 3)));
         assert_eq!(located("nothing"), None);
+    }
+
+    #[test]
+    fn a_bot_out_of_place_does_not_play() {
+        let ok = json!({"dead": false, "health": 20.0, "dimension": "minecraft:the_end"});
+        assert_eq!(misplaced(&ok, "the_end"), None);
+        assert!(misplaced(&ok, "overworld").is_some());
+        assert!(
+            misplaced(
+                &json!({"dead": true, "dimension": "minecraft:the_end"}),
+                "the_end"
+            )
+            .is_some()
+        );
     }
 
     #[test]

@@ -676,7 +676,18 @@ pub struct Kill {
     fought: Option<i32>,
     /// The target of the running fight.
     target: Option<i32>,
+    /// The spawner the bot waits at for the mobs to come, since when it is on its way, and
+    /// since when it waits there.
+    camp: Option<(BlockPos, u64, Option<u64>)>,
+    /// Spawners waited at long enough.
+    camped: Vec<BlockPos>,
 }
+
+/// Ticks a bot waits at a spawner (one that spawns in its sight within this time).
+const CAMP_TICKS: u64 = 900;
+/// How near a spawner the bot waits (monster spawners wake within 16 blocks, trial spawners
+/// within 14 and in their sight).
+const CAMP_NEAR: f64 = 6.0;
 
 impl Kill {
     pub fn new(kind: u16, count: u32) -> Self {
@@ -686,7 +697,73 @@ impl Kill {
             killed: 0,
             fought: None,
             target: None,
+            camp: None,
+            camped: Vec::new(),
         }
+    }
+
+    /// No such mob in sight: a monster comes from a spawner (a dungeon's, a mineshaft's
+    /// cave spider spawner, a trial spawner), so the bot goes to the nearest spawner it knows
+    /// and waits there a while, like a player who hunts at the spawner.
+    fn at_spawner(&mut self, ctx: &mut Ctx<'_>) -> Option<Plan> {
+        let monster = soulbot_data::tables::entity::ENTITY_TYPES
+            .get(usize::from(self.kind))
+            .is_some_and(|i| i.category == "monster");
+        if !monster {
+            return None;
+        }
+        let feet = ctx.world.feet();
+        if let Some((at, left, arrived)) = self.camp {
+            let near = at.dist_sq(feet) <= 64;
+            let arrived = arrived.or(near.then_some(ctx.tick));
+            let waiting = arrived.is_some_and(|t| ctx.tick < t + CAMP_TICKS);
+            let on_the_way = arrived.is_none() && ctx.tick < left + CAMP_TICKS;
+            if waiting || on_the_way {
+                self.camp = Some((at, left, arrived));
+                if !near {
+                    return Some(Plan::Skill(Box::new(GoTo::new(
+                        PathGoal::Near(at, CAMP_NEAR),
+                        "back to the spawner",
+                    ))));
+                }
+                return Some(Plan::Skill(Box::new(Wait::new(
+                    20,
+                    "waiting at the spawner for mobs",
+                ))));
+            }
+            self.camp = None;
+            self.camped.push(at);
+        }
+        let ids: Vec<u16> = ["spawner", "trial_spawner"]
+            .iter()
+            .filter_map(|n| soulbot_data::block(n))
+            .collect();
+        let camped = &self.camped;
+        let eye = ctx.body.eye();
+        // Only a spawner the bot has seen: in its sight, or close by (heard).
+        let seen = |p: &BlockPos| {
+            let mid = [
+                f64::from(p.x) + 0.5,
+                f64::from(p.y) + 0.5,
+                f64::from(p.z) + 0.5,
+            ];
+            p.dist_sq(feet) <= 16 * 16
+                || soulbot_world::sight::clip(ctx.world, eye, mid).is_none_or(|h| h.pos == *p)
+        };
+        let spawner = ctx
+            .world
+            .find_blocks(feet, 48, 16, |s| ids.contains(&s.block().0))
+            .into_iter()
+            .find(|p| !camped.contains(p) && seen(p))?;
+        ctx.out.decide(format!(
+            "no {} in sight: waiting at the spawner at {spawner}",
+            soulbot_data::entity_name(self.kind)
+        ));
+        self.camp = Some((spawner, ctx.tick, None));
+        Some(Plan::Skill(Box::new(GoTo::new(
+            PathGoal::Near(spawner, CAMP_NEAR),
+            "to the spawner",
+        ))))
     }
 }
 
@@ -744,7 +821,9 @@ impl Goal for Kill {
                 self.target = Some(e.id);
                 Plan::Skill(Box::new(Fight::new(e.id)))
             }
-            None => Plan::Skill(Box::new(Explore::surface(48, 1))),
+            None => self
+                .at_spawner(ctx)
+                .unwrap_or_else(|| Plan::Skill(Box::new(Explore::surface(48, 1)))),
         }
     }
 

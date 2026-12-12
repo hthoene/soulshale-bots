@@ -565,9 +565,25 @@ impl Reflexes {
             // Shut in, only what is at the bot is fought: the rest cannot get in.
             !self.shut_in(ctx) && (busy || early || d2 <= 36.0 || shooter)
         };
+        // An elder guardian (80 health, a beam through the water from 16 blocks, mining
+        // fatigue) is no fight with a sword: out of its sight and range, the way a player
+        // without potions leaves it alone and takes the small guardians.
+        if ok(Kind::Flee)
+            && let Some(elder) = w
+                .nearby_entities(ELDER_RANGE, |e| {
+                    e.name() == "elder_guardian"
+                        && e.health.is_none_or(|h| h > 0.0)
+                        && crate::skills::line_clear(w, ctx.body.eye(), e.center())
+                })
+                .first()
+        {
+            return Some(Want::Flee(elder.id));
+        }
         let (id, outrun) = w
             .nearby_entities(16.0, |e| {
-                (is_threat(e, w, t) || (e.name() == "creeper" && fight_creeper(e))) && engage(e)
+                (is_threat(e, w, t) || (e.name() == "creeper" && fight_creeper(e)))
+                    && e.name() != "elder_guardian"
+                    && engage(e)
             })
             .first()
             .map(|e| (e.id, tactics::can_outrun(e.name())))?;
@@ -614,6 +630,10 @@ impl Reflexes {
         can_fight.then_some(Want::Fight(id))
     }
 }
+
+/// Within this distance an elder guardian in sight is fled (to 16 blocks, its follow range:
+/// beyond it the elder lets the player go).
+const ELDER_RANGE: f64 = 15.5;
 
 /// Seconds a meal takes (32 ticks) and some margin: eating starts only when no melee mob
 /// can get to the bot before it is done, and goes on while none is about to hit.
