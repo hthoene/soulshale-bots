@@ -24,6 +24,9 @@ const PILLAR_MIN_Y: f64 = 70.0;
 const SPOT_RANGE: [i32; 6] = [18, 26, 34, 44, 56, 68];
 /// Directions tried around a crystal.
 const SPOT_DIRECTIONS: i32 = 16;
+/// Farthest (sideways) a crystal is shot at from wherever the bot stands; farther, it walks
+/// to a place nearer first (long shots mostly miss).
+const SHOT_FROM_HERE: f64 = 40.0;
 /// Shots at one crystal before it is left for later.
 const CRYSTAL_SHOTS: u32 = 5;
 /// A breath cloud closer than this is left (a dragon fireball's cloud grows to 7 blocks).
@@ -135,6 +138,16 @@ fn static_aim(eye: [f64; 3], target: [f64; 3]) -> Option<[f64; 3]> {
     let pitch = arrow_pitch(h, target[1] - eye[1])?;
     let up = pitch.to_radians().tan() * h;
     Some([target[0], eye[1] + up, target[2]])
+}
+
+/// Whether an arrow from `eye` reaches the crystal: in the bow's range and nothing in its way.
+fn clear_shot(world: &World, eye: [f64; 3], crystal: &Entity) -> bool {
+    let aim = crystal_aim(crystal);
+    (aim[0] - eye[0]).hypot(aim[2] - eye[2]) <= SHOT_FROM_HERE
+        && static_aim(eye, aim).is_some()
+        && !line_blocks(eye, aim)
+            .iter()
+            .any(|&p| stops_arrow(world, p, false))
 }
 
 /// A place to shoot a crystal from: the feet block, and the bars in the way (when they are
@@ -278,6 +291,9 @@ pub struct DragonGoal {
     given_up: Vec<i32>,
     /// The cage being opened: the crystal and the bars still to break.
     cage: Option<(i32, Vec<BlockPos>)>,
+    /// The crystal the bot is after: kept until it is gone or left for later, so the way to
+    /// one crystal does not turn into a way to another that came nearer on the way.
+    crystal: Option<i32>,
     started: u64,
     seen_at: u64,
 }
@@ -291,6 +307,7 @@ impl DragonGoal {
             shots: Vec::new(),
             given_up: Vec::new(),
             cage: None,
+            crystal: None,
             started: 0,
             seen_at: 0,
         }
@@ -306,13 +323,25 @@ impl DragonGoal {
             return None;
         }
         let given_up = &self.given_up;
-        let crystal = ctx
-            .world
-            .nearby_entities(200.0, |e| {
-                e.name() == "end_crystal" && e.pos[1] > PILLAR_MIN_Y && !given_up.contains(&e.id)
-            })
-            .first()
-            .map(|e| (*e).clone())?;
+        let standing = |e: &Entity| {
+            e.name() == "end_crystal" && e.pos[1] > PILLAR_MIN_Y && !given_up.contains(&e.id)
+        };
+        let kept = self
+            .crystal
+            .and_then(|id| ctx.world.entities.get(&id))
+            .filter(|e| standing(e))
+            .cloned();
+        let crystal = if let Some(c) = kept {
+            c
+        } else {
+            let c = ctx
+                .world
+                .nearby_entities(200.0, standing)
+                .first()
+                .map(|e| (*e).clone())?;
+            self.crystal = Some(c.id);
+            c
+        };
         if let Some((id, bars)) = self.cage.as_mut()
             && *id == crystal.id
         {
@@ -332,6 +361,10 @@ impl DragonGoal {
             ));
             self.given_up.push(crystal.id);
             return Some(Plan::Wait);
+        }
+        // From where it stands, when the arrow's way is free (a player shoots before walking).
+        if ctx.body.on_ground && clear_shot(ctx.world, ctx.body.eye(), &crystal) {
+            return Some(Plan::Skill(Box::new(Shoot::crystal(crystal.id))));
         }
         if let Some(spot) = find_spot(ctx, &crystal, false) {
             return Some(Self::shoot_from(ctx, &crystal, &spot));

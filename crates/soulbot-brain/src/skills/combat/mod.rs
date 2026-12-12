@@ -7,7 +7,7 @@
 
 pub mod assess;
 mod disengage;
-mod flank;
+pub(crate) mod flank;
 mod gear;
 mod retreat;
 pub mod tactics;
@@ -18,6 +18,7 @@ use soulbot_path::Goal as PathGoal;
 use soulbot_world::{BlockView, Entity, World, sight};
 
 pub use disengage::{Disengage, Shelter, WayOut};
+pub use flank::stares_at_enderman;
 pub use gear::{best_weapon, equip, wants_equip};
 pub use retreat::Retreat;
 use tactics::{REACH, Spacing, Style};
