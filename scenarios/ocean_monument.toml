@@ -1,0 +1,13 @@
+name = "ocean_monument"
+description = "Ocean monument: under water at the monument's walls, guardians shoot their beams, elder guardians give mining fatigue."
+structure = "minecraft:monument"
+y = 56
+radius = 20
+water = true
+bots = 2
+time = 6000
+difficulty = "normal"
+duration = 4800
+items = ["iron_sword", "bread 16", "cobblestone 32"]
+armour = ["turtle_helmet", "iron_chestplate", "iron_leggings", "iron_boots"]
+goals = ["kill:guardian:2", "kill:guardian:1"]

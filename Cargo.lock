@@ -615,6 +615,7 @@ dependencies = [
  "soulbot-world",
  "soulshale-protocol",
  "tokio",
+ "toml",
 ]
 
 [[package]]

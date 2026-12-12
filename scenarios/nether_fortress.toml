@@ -1,0 +1,12 @@
+name = "nether_fortress"
+description = "Nether fortress: blazes at the spawner, wither skeletons in the halls, nether wart in the stair rooms."
+dimension = "the_nether"
+structure = "minecraft:fortress"
+y = 70
+radius = 20
+bots = 2
+difficulty = "normal"
+duration = 6000
+items = ["iron_sword", "bow", "arrow 32", "iron_pickaxe", "bread 16", "cobblestone 32"]
+armour = ["iron_helmet", "iron_chestplate", "iron_leggings", "iron_boots"]
+goals = [{ type = "fortress", item = "blaze_rod", count = 3 }, { type = "fortress", item = "nether_wart", count = 4 }]

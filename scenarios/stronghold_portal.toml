@@ -1,0 +1,11 @@
+name = "stronghold_portal"
+description = "Stronghold: find the End portal room from the stronghold's start, put eyes of ender into the frames and open the portal."
+structure = "minecraft:stronghold"
+y = -40
+radius = 20
+bots = 2
+difficulty = "normal"
+duration = 9600
+items = ["ender_eye 12", "iron_sword", "iron_pickaxe", "torch 32", "bread 16", "cobblestone 32"]
+armour = ["iron_helmet", "iron_chestplate", "iron_leggings", "iron_boots"]
+goals = [{ type = "sequence", goals = [{ type = "stronghold" }, { type = "end_portal" }] }, { type = "stronghold" }]

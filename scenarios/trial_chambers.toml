@@ -1,0 +1,11 @@
+name = "trial_chambers"
+description = "Trial chambers: fight what the trial spawners send (breezes, zombies, skeletons) in the copper halls."
+structure = "minecraft:trial_chambers"
+y = -30
+radius = 16
+bots = 2
+difficulty = "normal"
+duration = 6000
+items = ["iron_sword", "shield", "iron_pickaxe", "torch 16", "bread 16", "cobblestone 32"]
+armour = ["iron_helmet", "iron_chestplate", "iron_leggings", "iron_boots"]
+goals = ["kill:breeze:1", "kill:zombie:2", "kill:skeleton:2"]

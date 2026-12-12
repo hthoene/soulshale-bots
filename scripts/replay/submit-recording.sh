@@ -34,14 +34,16 @@ for dir in "$@"; do
         failed=1
         continue
     fi
-    # ticks, activity score, Soulshale version and the folder name, made safe for the query.
-    read -r ticks score version started < <(python3 -I - "$dir" <<'PY'
+    # ticks, activity score, Soulshale version, the folder name and the session's marks
+    # (`scenario:<name>` of a bot scenario, comma-separated), made safe for the query.
+    read -r ticks score version started markers < <(python3 -I - "$dir" <<'PY'
 import json, os, re, sys
 d = sys.argv[1]
 meta = json.load(open(os.path.join(d, "meta.json")))
 safe = lambda s: re.sub(r"[^A-Za-z0-9._:+-]", "-", str(s))[:64] or "-"
+marks = ",".join(safe(m.get("note", ""))[:64] for m in meta.get("marks") or [])[:256]
 print(int(meta.get("ticks", 0)), float((meta.get("activity") or {}).get("score", 0.0)),
-      safe(meta.get("soulshale", "")), safe(os.path.basename(d)))
+      safe(meta.get("soulshale", "")), safe(os.path.basename(d)), marks or "-")
 PY
 )
     if [ "$ticks" -lt "$min_ticks" ]; then
@@ -52,7 +54,7 @@ PY
     tar -C "$(dirname "$dir")" -cf - "$(basename "$dir")" | zstd -q -9 -T1 -o "$packed" -f
     if answer=$(curl -fsS --max-time 3600 -H "@$work/headers" -H 'Content-Type: application/zstd' \
         --data-binary "@$packed" \
-        "$url/api/replay/submit?source=bots&started=$started&ticks=$ticks&score=$score&version=$version"); then
+        "$url/api/replay/submit?source=bots&started=$started&ticks=$ticks&score=$score&version=$version&markers=${markers#-}"); then
         echo "$dir $(python3 -I -c 'import json,sys; print(json.load(sys.stdin)["id"])' <<< "$answer")"
     else
         echo "$dir: the queue refused it" >&2

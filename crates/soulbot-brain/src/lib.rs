@@ -17,6 +17,7 @@ pub mod breeding;
 pub mod career;
 pub mod chat;
 pub mod direct;
+pub mod end_portal;
 pub mod goals;
 pub mod hunger;
 pub mod nether;

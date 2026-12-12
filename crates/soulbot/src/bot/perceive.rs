@@ -13,6 +13,8 @@ use super::Bot;
 const MAX_RADIUS: f64 = 128.0;
 /// Largest radius of `scan` (blocks).
 const MAX_SCAN: i32 = 64;
+/// Largest sideways radius of `stand` (blocks).
+const MAX_STAND: i32 = 24;
 /// Most results of one answer.
 const MAX_RESULTS: usize = 256;
 /// Step of the line of sight ray (blocks).
@@ -50,6 +52,14 @@ pub enum Perception {
         limit: usize,
     },
     LineOfSight(Sight),
+    /// The nearest dry place to stand around a point (solid floor that is no hazard, free
+    /// feet and head), within `radius` blocks sideways and twice that up and down; with
+    /// `water` also under water.
+    Stand {
+        at: BlockPos,
+        radius: i32,
+        water: bool,
+    },
 }
 
 fn num(p: &Value, key: &str) -> Option<f64> {
@@ -104,6 +114,18 @@ impl Perception {
                     .clamp(1.0, f64::from(MAX_SCAN)) as i32,
                 limit: limit(p, 32),
             },
+            "stand" => {
+                let [x, y, z] = point(p)?;
+                #[allow(clippy::cast_possible_truncation, reason = "clamped to 1..=MAX_STAND")]
+                let radius = num(p, "radius")
+                    .unwrap_or(8.0)
+                    .clamp(1.0, f64::from(MAX_STAND)) as i32;
+                Perception::Stand {
+                    at: BlockPos::containing(x, y, z),
+                    radius,
+                    water: p.get("water").and_then(Value::as_bool).unwrap_or(false),
+                }
+            }
             "line_of_sight" => Perception::LineOfSight(
                 if ["entity", "player", "type"]
                     .iter()
@@ -159,6 +181,7 @@ impl Bot {
                 limit,
             } => self.scan(block, *radius, *limit),
             Perception::LineOfSight(target) => self.line_of_sight(target),
+            Perception::Stand { at, radius, water } => Ok(self.stand(*at, *radius, *water)),
         }
     }
 
@@ -213,6 +236,45 @@ impl Bot {
             .map(|e| self.entity_json(e))
             .collect();
         json!({"count": list.len(), "entities": list})
+    }
+
+    /// The nearest place to stand around `at` (see [`Perception::Stand`]): `{"pos": [x, y,
+    /// z]}`, or `{"pos": null, "loaded": n}` with the blocks of the area that were loaded.
+    fn stand(&self, at: BlockPos, radius: i32, water: bool) -> Value {
+        let data = &self.shared.data;
+        let dry = |p: BlockPos| {
+            self.world.state(p).is_some_and(|s| {
+                (water || s.fluid_state().is_empty()) && !soulbot_path::is_hazard(data, s)
+            })
+        };
+        let mut best: Option<(i64, BlockPos)> = None;
+        let mut loaded = 0u32;
+        for dy in -2 * radius..=2 * radius {
+            for dx in -radius..=radius {
+                for dz in -radius..=radius {
+                    let p = at.offset(dx, dy, dz);
+                    if self.world.state(p).is_none() {
+                        continue;
+                    }
+                    loaded += 1;
+                    let d = i64::from(dx * dx + dy * dy + dz * dz);
+                    if best.is_some_and(|(b, _)| b <= d) {
+                        continue;
+                    }
+                    if dry(p)
+                        && dry(p.up())
+                        && dry(p.down())
+                        && soulbot_path::can_stand(&self.world, data, p)
+                    {
+                        best = Some((d, p));
+                    }
+                }
+            }
+        }
+        match best {
+            Some((_, p)) => json!({"pos": [p.x, p.y, p.z]}),
+            None => json!({"pos": null, "loaded": loaded}),
+        }
     }
 
     fn scan(&self, block: &str, radius: i32, limit: usize) -> Result<Value, String> {

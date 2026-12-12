@@ -6,4 +6,5 @@ pub mod bot;
 pub mod compare;
 pub mod fleet;
 pub mod memory;
+pub mod scenario;
 pub mod tasks;
