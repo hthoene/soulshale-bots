@@ -151,6 +151,12 @@ fn find_spot(ctx: &Ctx<'_>, crystal: &Entity, through_bars: bool) -> Option<Spot
     let w = ctx.world;
     let aim = crystal_aim(crystal);
     let me = ctx.body.pos;
+    // Not into the dragon's breath.
+    let clouds: Vec<[f64; 3]> = w
+        .nearby_entities(200.0, |e| e.name() == "area_effect_cloud")
+        .iter()
+        .map(|e| e.pos)
+        .collect();
     let mut best: Option<(f64, Spot)> = None;
     for r in SPOT_RANGE {
         for k in 0..SPOT_DIRECTIONS {
@@ -160,6 +166,12 @@ fn find_spot(ctx: &Ctx<'_>, crystal: &Entity, through_bars: bool) -> Option<Spot
             let Some(feet) = stand_in_column(w, x, z, soulbot_net::floor_i32(aim[1])) else {
                 continue;
             };
+            let breath = clouds.iter().any(|c| {
+                (c[0] - f64::from(x) - 0.5).hypot(c[2] - f64::from(z) - 0.5) < BREATH_ROOM + 3.0
+            });
+            if breath {
+                continue;
+            }
             let eye = [
                 f64::from(feet.x) + 0.5,
                 f64::from(feet.y) + 1.62,
@@ -235,16 +247,21 @@ pub fn part_boxes(dragon: &Entity) -> [(i32, [f64; 3], [f64; 3]); 3] {
     })
 }
 
-/// A breath cloud (an area effect cloud) the bot is in or next to.
+/// A breath cloud (an area effect cloud) or a dragon fireball the bot is in or next to.
 pub fn breath_near(ctx: &Ctx<'_>) -> Option<[f64; 3]> {
+    breath_within(ctx, BREATH_ROOM)
+}
+
+/// A breath cloud or dragon fireball within `room` blocks sideways.
+pub fn breath_within(ctx: &Ctx<'_>, room: f64) -> Option<[f64; 3]> {
     ctx.world
-        .nearby_entities(BREATH_ROOM + 3.0, |e| {
+        .nearby_entities(room + 3.0, |e| {
             matches!(e.name(), "area_effect_cloud" | "dragon_fireball")
         })
         .iter()
         .find(|e| {
             let (dx, dz) = (e.pos[0] - ctx.body.pos[0], e.pos[2] - ctx.body.pos[2]);
-            dx.hypot(dz) < BREATH_ROOM && (e.pos[1] - ctx.body.pos[1]).abs() < 3.0
+            dx.hypot(dz) < room && (e.pos[1] - ctx.body.pos[1]).abs() < 3.0
         })
         .map(|e| e.pos)
 }
@@ -361,8 +378,9 @@ impl DragonGoal {
         if util::in_reach(eye, bar, sight::BLOCK_REACH - 0.3) {
             return Plan::Skill(Box::new(MineBlock::new(bar)));
         }
+        // The path's reach counts from the block's middle: a margin for where the eyes are.
         Plan::Skill(Box::new(GoTo::new(
-            PathGoal::Reach(bar, sight::BLOCK_REACH - 0.5),
+            PathGoal::Reach(bar, sight::BLOCK_REACH - 1.0),
             format!("up to the cage of crystal {} at {bar}", crystal.id),
         )))
     }

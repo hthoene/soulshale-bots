@@ -309,7 +309,7 @@ impl Want {
                 crate::skills::GoTo::new(
                     PathGoal::Away(
                         BlockPos::containing(c[0], c[1], c[2]),
-                        crate::dragon::BREATH_ROOM + 3.0,
+                        crate::dragon::BREATH_ROOM + 4.5,
                     ),
                     "out of the dragon's breath",
                 )
@@ -426,8 +426,15 @@ impl Reflexes {
         if ctx.body.eyes_in_water && ok(Kind::Surface) && !self.holding_breath {
             return Some(Want::Surface);
         }
+        // Once leaving, on until well clear (not back and forth at the edge).
+        let room = crate::dragon::BREATH_ROOM
+            + if current == Some(Kind::Flee) {
+                3.0
+            } else {
+                0.0
+            };
         if ok(Kind::Flee)
-            && let Some(c) = crate::dragon::breath_near(ctx)
+            && let Some(c) = crate::dragon::breath_within(ctx, room)
         {
             return Some(Want::LeaveCloud(c));
         }
