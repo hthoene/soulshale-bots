@@ -26,8 +26,8 @@ const SPOT_RANGE: [i32; 6] = [18, 26, 34, 44, 56, 68];
 const SPOT_DIRECTIONS: i32 = 16;
 /// Shots at one crystal before it is left for later.
 const CRYSTAL_SHOTS: u32 = 5;
-/// A breath cloud closer than this is left.
-const BREATH_ROOM: f64 = 5.0;
+/// A breath cloud closer than this is left (a dragon fireball's cloud grows to 7 blocks).
+pub const BREATH_ROOM: f64 = 7.5;
 /// The dragon perches within this horizontal distance of the portal's centre.
 const PERCH_RADIUS: f64 = 6.0;
 /// Ticks a goal waits for the dragon to show up before it gives up.
@@ -236,7 +236,7 @@ pub fn part_boxes(dragon: &Entity) -> [(i32, [f64; 3], [f64; 3]); 3] {
 }
 
 /// A breath cloud (an area effect cloud) the bot is in or next to.
-fn breath_near(ctx: &Ctx<'_>) -> Option<[f64; 3]> {
+pub fn breath_near(ctx: &Ctx<'_>) -> Option<[f64; 3]> {
     ctx.world
         .nearby_entities(BREATH_ROOM + 3.0, |e| {
             matches!(e.name(), "area_effect_cloud" | "dragon_fireball")
@@ -441,16 +441,6 @@ impl Goal for DragonGoal {
         }
         if self.killed >= self.count {
             return Plan::Done;
-        }
-        if let Some(cloud) = breath_near(ctx) {
-            let away = BlockPos::containing(cloud[0], cloud[1], cloud[2]);
-            return Plan::Skill(Box::new(
-                GoTo::new(
-                    PathGoal::Away(away, BREATH_ROOM + 3.0),
-                    "out of the dragon's breath",
-                )
-                .walk_only(),
-            ));
         }
         if let Some(plan) = self.crystals(ctx) {
             return plan;

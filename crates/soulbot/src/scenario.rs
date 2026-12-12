@@ -559,10 +559,12 @@ impl<'a> Run<'a> {
         Err(format!("locate {structure}: no answer"))
     }
 
-    /// Waits for the chunks around `at` and finds a dry place to stand there.
+    /// Waits for the chunks around `at` and finds a dry place to stand there: the same place
+    /// twice in a row (chunks that are still coming in can make a wall look like air).
     async fn stand(&self, name: &str, [x, y, z]: [i32; 3]) -> Result<[i32; 3], String> {
         let start = Instant::now();
         let mut last = Value::Null;
+        let mut before: Option<[i32; 3]> = None;
         while start.elapsed() < CHUNK_WAIT {
             tokio::time::sleep(Duration::from_secs(2)).await;
             last = self
@@ -575,7 +577,11 @@ impl<'a> Run<'a> {
                         .and_then(|v| i32::try_from(v).ok())
                         .unwrap_or(0)
                 };
-                return Ok([c(0), c(1), c(2)]);
+                let pos = [c(0), c(1), c(2)];
+                if before == Some(pos) {
+                    return Ok(pos);
+                }
+                before = Some(pos);
             }
         }
         Err(format!("no place to stand around {x} {y} {z}: {last}"))

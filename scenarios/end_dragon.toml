@@ -1,7 +1,7 @@
 name = "end_dragon"
-description = "The End: on the main island with the dragon circling the crystal pillars; endermen all around."
+description = "The End: on the main island outside the ring of crystal pillars, the dragon circling them; endermen all around."
 dimension = "the_end"
-at = [0, 64, 40]
+at = [60, 64, 0]
 radius = 20
 bots = 3
 difficulty = "normal"

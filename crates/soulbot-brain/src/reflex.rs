@@ -211,6 +211,8 @@ pub enum Want {
     /// Shut in already: close the gaps and wait there.
     Hold,
     Flee(i32),
+    /// Out of a harming cloud (dragon's breath) centred here.
+    LeaveCloud([f64; 3]),
     Retreat(i32),
     Fight(i32),
     Eat,
@@ -229,7 +231,7 @@ impl Want {
             Want::Surface => Kind::Surface,
             Want::AvoidCreeper(_) => Kind::AvoidCreeper,
             Want::Shelter | Want::Hold => Kind::Shelter,
-            Want::Flee(_) => Kind::Flee,
+            Want::Flee(_) | Want::LeaveCloud(_) => Kind::Flee,
             Want::Retreat(_) => Kind::Retreat,
             Want::Fight(_) => Kind::Fight,
             Want::Eat => Kind::Eat,
@@ -279,6 +281,10 @@ impl Want {
             Want::Shelter => format!("losing a fight (health {health:.0}), digging in"),
             Want::Hold => format!("shut in at {feet} (health {health:.0}): sealing it, waiting"),
             Want::Flee(id) => format!("health {health:.0}, fleeing {}", mob(id)),
+            Want::LeaveCloud(c) => format!(
+                "dragon's breath at {:.0} {:.0} {:.0}, getting out of it",
+                c[0], c[1], c[2]
+            ),
             Want::Retreat(id) => format!("health {health:.0}, odds bad against {}", mob(id)),
             Want::Fight(id) => format!("threat: {}", mob(id)),
             Want::Eat => format!("food {}, health {health:.0}", w.player.food),
@@ -299,6 +305,16 @@ impl Want {
             Want::Shelter => Box::new(Shelter::new()),
             Want::Hold => Box::new(Shelter::hold()),
             Want::Flee(id) => Box::new(Retreat::new(id, 16.0)),
+            Want::LeaveCloud(c) => Box::new(
+                crate::skills::GoTo::new(
+                    PathGoal::Away(
+                        BlockPos::containing(c[0], c[1], c[2]),
+                        crate::dragon::BREATH_ROOM + 3.0,
+                    ),
+                    "out of the dragon's breath",
+                )
+                .walk_only(),
+            ),
             Want::Retreat(id) => Box::new(Disengage::new(id)),
             Want::Fight(id) => Box::new(Fight::defend(id)),
             Want::Eat => Box::new(Eat::default()),
@@ -409,6 +425,11 @@ impl Reflexes {
         }
         if ctx.body.eyes_in_water && ok(Kind::Surface) && !self.holding_breath {
             return Some(Want::Surface);
+        }
+        if ok(Kind::Flee)
+            && let Some(c) = crate::dragon::breath_near(ctx)
+        {
+            return Some(Want::LeaveCloud(c));
         }
         if let Some(w) = self.combat(ctx, current) {
             return Some(w);
