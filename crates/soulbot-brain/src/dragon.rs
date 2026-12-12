@@ -18,6 +18,8 @@ use crate::skills::{GoTo, MineBlock, tactics};
 use crate::util::{self, Held};
 use crate::{Action, Ctx, Goal, Plan, Skill, Status};
 
+/// The island's ground level when the exit portal is not loaded yet.
+const GROUND_TOP: i32 = 74;
 /// Crystals below this height stand on the exit portal (a respawn), not on a pillar.
 const PILLAR_MIN_Y: f64 = 70.0;
 /// How far from a crystal the bot looks for a place to shoot it from.
@@ -140,6 +142,12 @@ fn static_aim(eye: [f64; 3], target: [f64; 3]) -> Option<[f64; 3]> {
     Some([target[0], eye[1] + up, target[2]])
 }
 
+/// The highest feet level shots are taken from: the island's ground (a little above the
+/// exit portal), never the top of a pillar, where the dragon's strikes throw a player down.
+fn ground_top(world: &World) -> i32 {
+    portal_top(world).map_or(GROUND_TOP, |p| p.y + 10)
+}
+
 /// Whether an arrow from `eye` reaches the crystal: in the bow's range and nothing in its way.
 fn clear_shot(world: &World, eye: [f64; 3], crystal: &Entity) -> bool {
     let aim = crystal_aim(crystal);
@@ -176,7 +184,8 @@ fn find_spot(ctx: &Ctx<'_>, crystal: &Entity, through_bars: bool) -> Option<Spot
             let a = f64::from(k) * std::f64::consts::TAU / f64::from(SPOT_DIRECTIONS);
             let x = soulbot_net::floor_i32(aim[0] + f64::from(r) * a.cos());
             let z = soulbot_net::floor_i32(aim[2] + f64::from(r) * a.sin());
-            let Some(feet) = stand_in_column(w, x, z, soulbot_net::floor_i32(aim[1])) else {
+            let top = soulbot_net::floor_i32(aim[1]).min(ground_top(w));
+            let Some(feet) = stand_in_column(w, x, z, top) else {
                 continue;
             };
             let breath = clouds.iter().any(|c| {
@@ -363,7 +372,10 @@ impl DragonGoal {
             return Some(Plan::Wait);
         }
         // From where it stands, when the arrow's way is free (a player shoots before walking).
-        if ctx.body.on_ground && clear_shot(ctx.world, ctx.body.eye(), &crystal) {
+        if ctx.body.on_ground
+            && ctx.world.feet().y <= ground_top(ctx.world)
+            && clear_shot(ctx.world, ctx.body.eye(), &crystal)
+        {
             return Some(Plan::Skill(Box::new(Shoot::crystal(crystal.id))));
         }
         if let Some(spot) = find_spot(ctx, &crystal, false) {

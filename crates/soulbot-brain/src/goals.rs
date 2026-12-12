@@ -676,8 +676,9 @@ pub struct Kill {
     fought: Option<i32>,
     /// The target of the running fight.
     target: Option<i32>,
-    /// The spawner the bot waits at for the mobs to come, and since when it waits there.
-    camp: Option<(BlockPos, u64)>,
+    /// The spawner the bot waits at for the mobs to come, since when it is on its way, and
+    /// since when it waits there.
+    camp: Option<(BlockPos, u64, Option<u64>)>,
     /// Spawners waited at long enough.
     camped: Vec<BlockPos>,
 }
@@ -712,9 +713,14 @@ impl Kill {
             return None;
         }
         let feet = ctx.world.feet();
-        if let Some((at, since)) = self.camp {
-            if ctx.tick < since + CAMP_TICKS {
-                if at.dist_sq(feet) > 64 {
+        if let Some((at, left, arrived)) = self.camp {
+            let near = at.dist_sq(feet) <= 64;
+            let arrived = arrived.or(near.then_some(ctx.tick));
+            let waiting = arrived.is_some_and(|t| ctx.tick < t + CAMP_TICKS);
+            let on_the_way = arrived.is_none() && ctx.tick < left + CAMP_TICKS;
+            if waiting || on_the_way {
+                self.camp = Some((at, left, arrived));
+                if !near {
                     return Some(Plan::Skill(Box::new(GoTo::new(
                         PathGoal::Near(at, CAMP_NEAR),
                         "back to the spawner",
@@ -733,16 +739,27 @@ impl Kill {
             .filter_map(|n| soulbot_data::block(n))
             .collect();
         let camped = &self.camped;
+        let eye = ctx.body.eye();
+        // Only a spawner the bot has seen: in its sight, or close by (heard).
+        let seen = |p: &BlockPos| {
+            let mid = [
+                f64::from(p.x) + 0.5,
+                f64::from(p.y) + 0.5,
+                f64::from(p.z) + 0.5,
+            ];
+            p.dist_sq(feet) <= 16 * 16
+                || soulbot_world::sight::clip(ctx.world, eye, mid).is_none_or(|h| h.pos == *p)
+        };
         let spawner = ctx
             .world
-            .find_blocks(feet, 48, 8, |s| ids.contains(&s.block().0))
+            .find_blocks(feet, 48, 16, |s| ids.contains(&s.block().0))
             .into_iter()
-            .find(|p| !camped.contains(p))?;
+            .find(|p| !camped.contains(p) && seen(p))?;
         ctx.out.decide(format!(
             "no {} in sight: waiting at the spawner at {spawner}",
             soulbot_data::entity_name(self.kind)
         ));
-        self.camp = Some((spawner, ctx.tick));
+        self.camp = Some((spawner, ctx.tick, None));
         Some(Plan::Skill(Box::new(GoTo::new(
             PathGoal::Near(spawner, CAMP_NEAR),
             "to the spawner",

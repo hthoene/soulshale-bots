@@ -39,6 +39,10 @@ pub struct BreedGoal {
     last_error: Option<String>,
     /// Legs walked to find animals.
     searched: u32,
+    /// The bot chose the kind (none was given).
+    chosen: bool,
+    /// Kinds whose food the bot has no way to.
+    excluded: Vec<u16>,
 }
 
 impl BreedGoal {
@@ -58,6 +62,8 @@ impl BreedGoal {
             tries: 0,
             last_error: None,
             searched: 0,
+            chosen: false,
+            excluded: Vec::new(),
         })
     }
 }
@@ -73,9 +79,12 @@ fn herd(ctx: &Ctx<'_>, kind: u16) -> usize {
 
 /// The kind to breed: one whose food is carried first (a player with wheat breeds the
 /// cows), then the one with the most animals around (ties: seeded); and where its herd is.
-fn choose_kind(ctx: &mut Ctx<'_>, radius: f64) -> Option<(u16, BlockPos)> {
+fn choose_kind(ctx: &mut Ctx<'_>, radius: f64, excluded: &[u16]) -> Option<(u16, BlockPos)> {
     let mut counts: Vec<(u16, usize, BlockPos)> = Vec::new();
-    for e in ctx.world.nearby_entities(radius, |_| true) {
+    for e in ctx
+        .world
+        .nearby_entities(radius, |e| !excluded.contains(&e.kind))
+    {
         match counts.iter_mut().find(|(k, _, _)| *k == e.kind) {
             Some(c) => c.1 += 1,
             None => counts.push((
@@ -114,9 +123,12 @@ impl Goal for BreedGoal {
         let kind = match self.kind {
             Some(k) => k,
             // Around first, then as far as the bot has seen, then walking to find some.
-            None => match choose_kind(ctx, HERD).or_else(|| choose_kind(ctx, SEARCH)) {
+            None => match choose_kind(ctx, HERD, &self.excluded)
+                .or_else(|| choose_kind(ctx, SEARCH, &self.excluded))
+            {
                 Some((k, at)) => {
                     self.herd_at = Some(at);
+                    self.chosen = true;
                     *self.kind.insert(k)
                 }
                 None if self.searched < SEARCH_LEGS => {
@@ -175,14 +187,27 @@ impl Goal for BreedGoal {
                     soulbot_data::item_name(i),
                 )
             });
-            let Some(&f) = order.first() else {
+            // The first food there is a way to; none: another kind when the bot chose this
+            // one (a player without wheat breeds the chickens with seeds instead).
+            let mut why = String::new();
+            for &f in &order {
+                match planner::next_step(ctx, f, inv.count(f) + 2) {
+                    Next::Do(s) => return Plan::Skill(s),
+                    Next::Have => return Plan::Wait,
+                    Next::Impossible(e) => why = e,
+                }
+            }
+            if self.chosen {
+                ctx.out.decide(format!(
+                    "breed: no way to the food of the {} ({why}), another kind",
+                    soulbot_data::entity_name(kind)
+                ));
+                self.excluded.push(kind);
+                self.kind = None;
+                self.herd_at = None;
                 return Plan::Wait;
-            };
-            return match planner::next_step(ctx, f, inv.count(f) + 2) {
-                Next::Do(s) => Plan::Skill(s),
-                Next::Have => Plan::Wait,
-                Next::Impossible(e) => Plan::Failed(e),
-            };
+            }
+            return Plan::Failed(why);
         }
         // Back to the herd when the food was elsewhere.
         if ctx.world.nearby_entities(HERD, |e| e.kind == kind).len() < 2
