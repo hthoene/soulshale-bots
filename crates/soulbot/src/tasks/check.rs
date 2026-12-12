@@ -11,6 +11,9 @@ use serde_json::Value;
 use super::rcon::Rcon;
 use super::snbt;
 
+/// Wait before a second try of a refused server read.
+const RETRY: std::time::Duration = std::time::Duration::from_secs(2);
+
 /// What the server shows of the player at one moment.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Snapshot {
@@ -108,8 +111,21 @@ impl ServerCheck {
         snbt::entity_data(&reply).ok_or_else(|| format!("{cmd}: {}", reply.trim()))
     }
 
-    /// What the server shows now (with the statistic `goal` needs).
+    /// What the server shows now (with the statistic `goal` needs). The connection is only
+    /// held while reading (a server may limit the connections of one address, and many bots
+    /// share it); a refused or broken one is tried once more.
     pub async fn snapshot(&mut self, goal: &Value) -> Result<Snapshot, String> {
+        let mut r = self.read(goal).await;
+        self.rcon.close();
+        if r.is_err() {
+            tokio::time::sleep(RETRY).await;
+            r = self.read(goal).await;
+            self.rcon.close();
+        }
+        r
+    }
+
+    async fn read(&mut self, goal: &Value) -> Result<Snapshot, String> {
         let mut s = Snapshot::default();
         for item in self
             .data("Inventory")
