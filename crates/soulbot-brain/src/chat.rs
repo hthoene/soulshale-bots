@@ -187,14 +187,28 @@ impl Goal for ChatControl {
     }
 
     /// A command that keeps failing is dropped (the bot says why) and the main goal goes on;
-    /// a failing main goal is tried again. The bot never ends because of chat.
+    /// a failing main goal is tried again, unless the chat ends with it (a given task: it
+    /// fails, so another one comes instead of the same loop).
     fn give_up(&mut self, reason: &str, ctx: &mut Ctx<'_>) -> bool {
         if self.inner.is_some() {
             self.end_command(ctx, Some(reason));
-        } else if let Some(b) = &self.background {
+        } else if let Some(b) = self.background.as_mut() {
+            if b.give_up(reason, ctx) {
+                return true;
+            }
+            if self.end_with_goal {
+                return false;
+            }
             ctx.out.note(format!("{}: {reason}, trying on", b.name()));
         }
         true
+    }
+
+    fn expects_progress(&self) -> bool {
+        self.inner
+            .as_ref()
+            .or(self.background.as_ref())
+            .is_some_and(|g| g.expects_progress())
     }
 
     fn keeps(&self, data: &GameData) -> Vec<u16> {

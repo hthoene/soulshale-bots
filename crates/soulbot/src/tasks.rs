@@ -6,6 +6,9 @@
 //! servers can be compared ([`summary`]).
 
 pub mod catalogue;
+pub mod check;
+pub mod rcon;
+pub mod snbt;
 pub mod summary;
 pub mod watch;
 
@@ -46,6 +49,8 @@ pub struct TasksSpec {
     pub count: Option<u64>,
     /// Print the bot's decisions and notes too.
     pub verbose: bool,
+    /// RCON of the server (address, password): successes are checked on the server itself.
+    pub rcon: Option<(String, String)>,
 }
 
 /// The rotation's state, kept on disk so a restarted runner goes on with the same task.
@@ -77,6 +82,9 @@ struct Current {
     from: Option<[f64; 3]>,
     #[serde(default)]
     worn: Option<u32>,
+    /// What the server showed of the player when the task started (see [`check`]).
+    #[serde(default)]
+    server_start: Option<check::Snapshot>,
 }
 
 /// Hurt without healing (health at most 10, food below 18) or hungry (food at most 6), and
@@ -91,6 +99,19 @@ fn needs_food(status: &Value, totals: &Map<String, Value>) -> bool {
     let hurt = health <= f64::from(soulbot_brain::hunger::HURT)
         && food < i64::from(soulbot_brain::hunger::HEALS);
     (hurt || food <= i64::from(soulbot_brain::hunger::HUNGRY)) && !carries
+}
+
+/// No weapon or no safe food carried.
+fn bare(totals: &Map<String, Value>) -> bool {
+    let carried = |k: &String, n: &Value| n.as_u64().unwrap_or(0) > 0 && !k.is_empty();
+    let food = totals.iter().any(|(k, n)| {
+        carried(k, n)
+            && soulbot_data::item(k).is_some_and(|i| soulbot_brain::util::safe_food_value(i) > 0)
+    });
+    let weapon = totals
+        .iter()
+        .any(|(k, n)| carried(k, n) && (k.ends_with("_sword") || k.ends_with("_axe")));
+    !food || !weapon
 }
 
 fn pos_of(status: &Value) -> Option<[f64; 3]> {
@@ -154,6 +175,8 @@ struct Runner<'a> {
     /// The current goal has to be given (again) once the bot plays.
     give_goal: bool,
     done: u64,
+    /// Reads the player's state on the server (see [`check`]).
+    server: Option<check::ServerCheck>,
 }
 
 /// Runs the rotation until `count` tasks are done (or for ever).
@@ -168,6 +191,10 @@ pub async fn run(fleet: &Arc<Fleet>, spec: &TasksSpec) -> Result<(), String> {
         last_tick: None,
         give_goal: true,
         done: 0,
+        server: spec
+            .rcon
+            .clone()
+            .map(|(addr, pass)| check::ServerCheck::new(addr, pass, spec.name.clone())),
     };
     if let Some(c) = &r.state.current {
         println!(
@@ -357,6 +384,7 @@ impl Runner<'_> {
             ender_pearls: count("ender_pearl"),
             eyes: count("ender_eye"),
             needs_food: needs_food(status, &totals),
+            bare: bare(&totals),
         };
         (s, totals)
     }
@@ -402,6 +430,16 @@ impl Runner<'_> {
         };
         let goal = catalogue::goal_for(task, &totals);
         println!("[tasks] {} starts {}: {goal}", self.bot(), task.id);
+        let server_start = match self.server.as_mut() {
+            Some(s) => match s.snapshot(&goal).await {
+                Ok(snap) => Some(snap),
+                Err(e) => {
+                    eprintln!("[tasks] {}: server check: {e}", self.bot());
+                    None
+                }
+            },
+            None => None,
+        };
         self.state.current = Some(Current {
             id: task.id.to_owned(),
             goal,
@@ -413,6 +451,7 @@ impl Runner<'_> {
             stats: Stats::default(),
             from: pos_of(status),
             worn: Some(s.armour_worn),
+            server_start,
         });
         self.watch = Watch::default();
         self.give_current().await;
@@ -467,7 +506,18 @@ impl Runner<'_> {
             } else {
                 (result, reason)
             };
-            self.finish(result, reason, &c);
+            let server = if matches!(result, "done" | "unverified") {
+                Some(self.server_verdict(&c).await)
+            } else {
+                None
+            };
+            self.finish(result, reason, &c, server);
+            return;
+        }
+        if c.deaths > 0 && task.is_some_and(|t| t.risky) {
+            // Back from a death in a dangerous task: not straight back in with nothing;
+            // the next task fits what the bot carries now.
+            self.finish("died", Some(format!("{} death(s)", c.deaths)), &c, None);
             return;
         }
         let budget = task.map_or(u64::MAX, |t| t.budget);
@@ -481,7 +531,7 @@ impl Runner<'_> {
                 ),
             };
             self.report(&st, status, "give_up").await;
-            self.finish("timeout", Some(st.detail), &c);
+            self.finish("timeout", Some(st.detail), &c, None);
             return;
         }
         let sample = self.sample(status, c.ticks).await;
@@ -551,6 +601,27 @@ impl Runner<'_> {
         }
     }
 
+    /// The server's verdict on a reported success: (`verified` | `refuted` | `unverifiable` |
+    /// `unavailable`, detail).
+    async fn server_verdict(&mut self, c: &Current) -> (String, Option<String>) {
+        let Some(server) = self.server.as_mut() else {
+            return ("unavailable".to_owned(), Some("no rcon".to_owned()));
+        };
+        let Some(start) = &c.server_start else {
+            return (
+                "unavailable".to_owned(),
+                Some("no server snapshot at the start".to_owned()),
+            );
+        };
+        match server.snapshot(&c.goal).await {
+            Ok(end) => {
+                let v = check::verdict(&c.goal, start, &end);
+                (v.label().to_owned(), v.detail().map(str::to_owned))
+            }
+            Err(e) => ("unavailable".to_owned(), Some(e)),
+        }
+    }
+
     async fn sample(&self, status: &Value, ticks: u64) -> Sample {
         let pos = status.get("pos").and_then(Value::as_array).and_then(|p| {
             Some([
@@ -604,7 +675,12 @@ impl Runner<'_> {
                 let _ = self.call("set_goal", json!({"goal": goal})).await;
                 self.watch.reset(c.ticks);
             }
-            _ => self.finish("stuck", Some(format!("{}: {}", st.cause, st.detail)), &c),
+            _ => self.finish(
+                "stuck",
+                Some(format!("{}: {}", st.cause, st.detail)),
+                &c,
+                None,
+            ),
         }
     }
 
@@ -647,8 +723,16 @@ impl Runner<'_> {
         append(&self.spec.out.join("stuck.jsonl"), &line);
     }
 
-    /// Ends the current task and records it.
-    fn finish(&mut self, result: &str, reason: Option<String>, c: &Current) {
+    /// Ends the current task and records it (with the server's verdict on a success).
+    fn finish(
+        &mut self,
+        result: &str,
+        reason: Option<String>,
+        c: &Current,
+        server: Option<(String, Option<String>)>,
+    ) {
+        let task = catalogue::by_id(&c.id);
+        let (server_check, server_detail) = server.unzip();
         let line = json!({
             "at": unix(),
             "server": self.spec.label,
@@ -658,7 +742,10 @@ impl Runner<'_> {
             "result": result,
             "reason": reason,
             "seconds": c.ticks / 20,
-            "budget": catalogue::by_id(&c.id).map(|t| t.budget / 20),
+            "budget": task.map(|t| t.budget / 20),
+            "points": task.map(|t| t.points),
+            "server_check": server_check,
+            "server_detail": server_detail.flatten(),
             "wall_seconds": unix().saturating_sub(c.started),
             "deaths": c.deaths,
             "stuck": c.stuck,

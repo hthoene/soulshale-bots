@@ -503,6 +503,10 @@ impl Obtain {
 pub const FAILED_IN_ROW: u32 = 4;
 
 impl Goal for Obtain {
+    fn expects_progress(&self) -> bool {
+        true
+    }
+
     fn name(&self) -> String {
         format!(
             "obtain {} {}",
@@ -576,6 +580,10 @@ impl Mine {
 }
 
 impl Goal for Mine {
+    fn expects_progress(&self) -> bool {
+        true
+    }
+
     fn name(&self) -> String {
         format!(
             "mine {}/{} {}",
@@ -661,6 +669,10 @@ impl Kill {
 }
 
 impl Goal for Kill {
+    fn expects_progress(&self) -> bool {
+        true
+    }
+
     fn name(&self) -> String {
         format!(
             "kill {}/{} {}",
@@ -773,6 +785,10 @@ impl Build {
 }
 
 impl Goal for Build {
+    fn expects_progress(&self) -> bool {
+        true
+    }
+
     fn name(&self) -> String {
         format!(
             "build {} of {} ({} left)",
@@ -861,6 +877,10 @@ struct TradeGoal {
 }
 
 impl Goal for TradeGoal {
+    fn expects_progress(&self) -> bool {
+        true
+    }
+
     fn name(&self) -> String {
         format!(
             "trade for {} {}",

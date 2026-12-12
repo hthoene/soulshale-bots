@@ -19,6 +19,13 @@ pub const WINNABLE: f64 = 0.6;
 const QUIET: u32 = 40;
 /// Ticks in cover after which a bot that cannot heal there walks off instead.
 const COVER_WAIT: u64 = 300;
+/// Ticks in cover with a shooter still waiting outside after which the bot gives up the
+/// standoff and gets out of its range (a skeleton in the shade does not leave by itself).
+const STANDOFF: u64 = 1200;
+/// Health a bot waiting in cover must gain over [`STANDOFF`] for the wait to be worth it.
+const STANDOFF_HEAL: f32 = 4.0;
+/// How far a bot runs from a shooter it leaves: out of its follow range (16) and its sight.
+const OUT_OF_RANGE: f64 = 28.0;
 
 /// Where the bot gets away to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,6 +50,13 @@ pub struct Disengage {
     /// Ticks a shooter has seen the bot in its cover.
     seen: u32,
     started: u64,
+    /// When the bot reached its cover and its health then.
+    in_cover: Option<(u64, f32)>,
+    /// A meal in cover, and when the next may start after one failed.
+    eat: Option<Eat>,
+    eat_after: u64,
+    /// Running out of a shooter's range (a standoff given up): further than a plain run.
+    far: bool,
 }
 
 impl Disengage {
@@ -57,6 +71,10 @@ impl Disengage {
             quiet: 0,
             seen: 0,
             started: 0,
+            in_cover: None,
+            eat: None,
+            eat_after: 0,
+            far: false,
         }
     }
 
@@ -67,7 +85,11 @@ impl Disengage {
         if let Some(mut h) = self.hold.take() {
             h.cancel(ctx);
         }
+        if let Some(mut e) = self.eat.take() {
+            e.cancel(ctx);
+        }
         self.walk = None;
+        self.in_cover = None;
     }
 
     /// Picks where to go: cover from shooters, a dead end against melee mobs, else running.
@@ -289,7 +311,7 @@ impl Skill for Disengage {
             self.stop_parts(ctx);
             return Status::Done;
         }
-        if !threats.is_empty() && ctx.tick.is_multiple_of(10) && at_hand(ctx).ratio < WINNABLE {
+        if !threats.is_empty() && ctx.tick.is_multiple_of(10) && self.winnable(ctx, &threats) {
             // Healed, or fewer of them: back to the fight (the fight reflex takes over).
             self.stop_parts(ctx);
             return Status::Done;
@@ -325,6 +347,17 @@ impl Skill for Disengage {
 }
 
 impl Disengage {
+    /// Whether the fight can be won again. In cover the shooter the bot hides from counts
+    /// although it cannot see the bot: it waits outside, and stepping out (back to the work)
+    /// walks into its arrows again.
+    fn winnable(&self, ctx: &Ctx<'_>, threats: &[&Entity]) -> bool {
+        let odds = match (self.mode, threats.iter().find(|e| shooter(e))) {
+            (Some(Mode::Cover(_)) | None, Some(s)) => assess::against(ctx, s.id),
+            _ => at_hand(ctx),
+        };
+        odds.ratio < WINNABLE
+    }
+
     /// Walks to the cover or the dead end, then waits there (behind cover) or holds it.
     fn at_spot(&mut self, ctx: &mut Ctx<'_>, p: BlockPos, threats: &[&Entity]) -> Status {
         let feet = ctx.world.feet();
@@ -385,20 +418,33 @@ impl Disengage {
             self.seen = 0;
             self.tried.push(p);
             self.mode = None;
+            self.in_cover = None;
             return Status::Running;
+        }
+        let health = ctx.world.player.health;
+        let (since, health_then) = *self.in_cover.get_or_insert((ctx.tick, health));
+        // Out of sight: eat, so the wait heals (natural regeneration needs a full food bar).
+        if !exposed && let Some(status) = self.meal(ctx) {
+            return status;
         }
         // Waiting in cover only helps while the bot heals; without the food for that, a
         // shooter that stays (in the shade of a tree by day) is waited for in vain: walk off
-        // out of its range instead.
+        // out of its range instead. Healing too slowly for a long wait is the same standoff.
         let heals =
             ctx.world.player.food >= crate::hunger::HEALS || util::food_to_eat(ctx.world).is_some();
-        if !heals
-            && ctx.tick > self.started + COVER_WAIT
+        let waited = ctx.tick.saturating_sub(since);
+        let stale = waited > STANDOFF && health < health_then + STANDOFF_HEAL;
+        if ((!heals && waited > COVER_WAIT) || stale)
             && threats.iter().all(|e| tactics::can_outrun(e.name()))
         {
-            ctx.out.note("disengage: cannot heal in cover, leaving");
+            ctx.out.note(format!(
+                "disengage: {} in cover for {} s (health {health:.0}, was {health_then:.0}), leaving its range",
+                if heals { "standoff" } else { "cannot heal" },
+                waited / 20
+            ));
             self.stop_parts(ctx);
             self.mode = Some(Mode::Run);
+            self.far = true;
             return Status::Running;
         }
         if let Some(t) = threats.first() {
@@ -408,11 +454,32 @@ impl Disengage {
         Status::Running
     }
 
+    /// Eats in cover when hurt and something is there to eat; `None` when no meal runs.
+    fn meal(&mut self, ctx: &mut Ctx<'_>) -> Option<Status> {
+        let p = &ctx.world.player;
+        let hungry = p.food <= 14 || (p.health < 20.0 && p.food < 20);
+        let can_eat = ctx.tick >= self.eat_after && util::food_to_eat(ctx.world).is_some();
+        if self.eat.is_none() && !(hungry && can_eat) {
+            return None;
+        }
+        let eat = self.eat.get_or_insert_with(Eat::default);
+        match eat.tick(ctx) {
+            Status::Running => return Some(Status::Running),
+            Status::Done => {}
+            Status::Failed(_) => self.eat_after = ctx.tick + 200,
+        }
+        self.eat = None;
+        None
+    }
+
     fn running(&mut self, ctx: &mut Ctx<'_>, threats: &[&Entity]) -> Status {
         let Some(near) = threats.first() else {
             return Status::Running;
         };
-        let run = self.run.get_or_insert_with(|| Retreat::new(near.id, 20.0));
+        let distance = if self.far { OUT_OF_RANGE } else { 20.0 };
+        let run = self
+            .run
+            .get_or_insert_with(|| Retreat::new(near.id, distance));
         match run.tick(ctx) {
             Status::Running => Status::Running,
             Status::Done => {

@@ -463,6 +463,10 @@ pub fn register(r: &mut crate::GoalRegistry) {
 }
 
 impl Goal for Stronghold {
+    fn expects_progress(&self) -> bool {
+        true
+    }
+
     fn name(&self) -> String {
         format!("stronghold ({} eyes thrown)", self.sightings.len())
     }

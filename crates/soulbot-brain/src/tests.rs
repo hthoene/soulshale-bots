@@ -536,3 +536,210 @@ fn a_dig_that_fails_after_it_started_is_aborted_and_the_arm_stops() {
         } if *pos == target
     )));
 }
+
+// Survival guards: each failure class of bots that did not survive like players.
+
+fn zone(from: BlockPos, to: BlockPos, name: &'static str) -> Vec<(BlockPos, &'static str)> {
+    let mut v = Vec::new();
+    for x in from.x..=to.x {
+        for y in from.y..=to.y {
+            for z in from.z..=to.z {
+                v.push((BlockPos::new(x, y, z), name));
+            }
+        }
+    }
+    v
+}
+
+fn brain_tick(brain: &mut crate::Brain, world: &World, body: &Body, tick: u64) -> Output {
+    let mut rng = Rng::new(1);
+    let mut out = Output::default();
+    let data = Arc::clone(&world.data);
+    let mut ctx = Ctx {
+        world,
+        body,
+        data: &data,
+        rng: &mut rng,
+        tick,
+        out: &mut out,
+        keep: &[],
+        avoid: &[],
+        avoid_mobs: &[],
+        head: None,
+    };
+    brain.tick(&mut ctx);
+    out
+}
+
+#[test]
+fn low_health_stops_the_work_to_recover_and_goes_back_healed() {
+    let mut w = air_world(&ground(64));
+    w.player.health = 6.0;
+    w.player.food = 20;
+    let body = body_at(&mut w, [0.5, 65.0, 0.5]);
+    let goal = GoalRegistry::default()
+        .create(&parse_spec("obtain:cobblestone:1").unwrap())
+        .unwrap();
+    let mut brain = crate::Brain::new(goal);
+    let out = brain_tick(&mut brain, &w, &body, 1);
+    assert!(
+        brain.goal_name().contains("first: recover health"),
+        "{} {:?}",
+        brain.goal_name(),
+        out.decisions
+    );
+    w.player.health = 16.0;
+    // The rest in progress ends, then the healed bot goes back to its work.
+    for t in 2..=200 {
+        brain_tick(&mut brain, &w, &body, t);
+    }
+    assert!(
+        !brain.goal_name().contains("recover"),
+        "{}",
+        brain.goal_name()
+    );
+}
+
+#[test]
+fn under_a_roof_the_bot_swims_to_air_instead_of_drowning() {
+    // Water under a stone roof; the only air is up through a hole three blocks away.
+    let mut blocks = ground(60);
+    blocks.extend(zone(
+        BlockPos::new(-6, 61, -6),
+        BlockPos::new(6, 63, 6),
+        "water",
+    ));
+    blocks.extend(zone(
+        BlockPos::new(-6, 64, -6),
+        BlockPos::new(6, 64, 6),
+        "stone",
+    ));
+    let mut w = air_world(&blocks);
+    w.set_block(BlockPos::new(3, 64, 0), 0);
+    w.player.air = 60;
+    let mut body = body_at(&mut w, [0.5, 62.0, 0.5]);
+    body.on_ground = false;
+    body.in_water = true;
+    body.eyes_in_water = true;
+    assert_eq!(
+        crate::reflex::nearest_air(&w, BlockPos::new(0, 63, 0)),
+        Some(BlockPos::new(3, 64, 0))
+    );
+    let (name, forward) = with_ctx(&w, &body, 100, &[], |ctx| {
+        let want = crate::reflex::Reflexes::default().wanted(ctx, None);
+        let mut s = want.expect("the air reflex").into_skill();
+        assert_eq!(s.tick(ctx), Status::Running);
+        (s.name(), ctx.out.controls.forward)
+    });
+    assert!(name.contains("swim to air at"), "{name}");
+    assert!(forward > 0.5, "{forward}");
+}
+
+/// A bot behind a wall, a skeleton on the other side.
+fn standoff_world(health: f32, food: i32) -> (World, Body) {
+    let mut blocks = ground(64);
+    blocks.extend(zone(
+        BlockPos::new(2, 65, -4),
+        BlockPos::new(2, 67, 4),
+        "stone",
+    ));
+    let mut w = air_world(&blocks);
+    w.player.health = health;
+    w.player.food = food;
+    w.apply(&Event::AddEntity {
+        id: 7,
+        uuid: 7,
+        kind: soulbot_data::entity_type("skeleton").unwrap(),
+        pos: [8.5, 65.0, 0.5],
+        data: 0,
+    });
+    let body = body_at(&mut w, [0.5, 65.0, 0.5]);
+    (w, body)
+}
+
+#[test]
+fn a_standoff_with_a_shooter_ends_by_leaving_its_range() {
+    let (w, body) = standoff_world(3.0, 20);
+    let mut d = crate::skills::Disengage::new(7);
+    with_ctx(&w, &body, 100, &[], |ctx| {
+        assert_eq!(d.tick(ctx), Status::Running);
+    });
+    assert!(d.name().contains("take cover"), "{}", d.name());
+    // A minute in cover without healing: the skeleton is not going anywhere.
+    let note = with_ctx(&w, &body, 100 + 1300, &[], |ctx| {
+        assert_eq!(d.tick(ctx), Status::Running);
+        ctx.out.notes.join("; ")
+    });
+    assert!(note.contains("standoff"), "{note}");
+    assert!(d.name().contains("run from"), "{}", d.name());
+}
+
+#[test]
+fn a_hurt_bot_in_cover_eats() {
+    let (mut w, body) = standoff_world(3.0, 14);
+    w.inventory
+        .set(slot::HOTBAR, ItemStack::new(item("bread"), 4));
+    let mut d = crate::skills::Disengage::new(7);
+    let actions = with_ctx(&w, &body, 100, &[], |ctx| {
+        assert_eq!(d.tick(ctx), Status::Running);
+        ctx.out.actions.clone()
+    });
+    assert!(
+        actions
+            .iter()
+            .any(|a| matches!(a, crate::Action::UseItem(_))),
+        "{actions:?}"
+    );
+}
+
+/// A goal that repeats a step without any effect.
+#[derive(Debug)]
+struct Spin;
+
+impl crate::Goal for Spin {
+    fn name(&self) -> String {
+        "spin".to_owned()
+    }
+
+    fn next(&mut self, _ctx: &mut Ctx<'_>) -> crate::Plan {
+        crate::Plan::Skill(Box::new(crate::skills::Wait::new(40, "spin")))
+    }
+
+    fn expects_progress(&self) -> bool {
+        true
+    }
+}
+
+#[test]
+fn a_goal_without_progress_tries_another_place_then_gives_up() {
+    let mut w = air_world(&ground(64));
+    let body = body_at(&mut w, [0.5, 65.0, 0.5]);
+    let mut brain = crate::Brain::new(Box::new(Spin));
+    let mut moved_at = None;
+    for t in 1..=3 * crate::progress::STALL {
+        let out = brain_tick(&mut brain, &w, &body, t);
+        if moved_at.is_none()
+            && out
+                .decisions
+                .iter()
+                .any(|d| d.contains("trying another place"))
+        {
+            moved_at = Some(t);
+        }
+        if !matches!(brain.state, crate::GoalState::Active) {
+            break;
+        }
+    }
+    let moved = moved_at.expect("another place tried");
+    assert!(
+        (crate::progress::STALL..crate::progress::STALL + 40).contains(&moved),
+        "{moved}"
+    );
+    match &brain.state {
+        crate::GoalState::Failed { reason, tick } => {
+            assert!(reason.contains("no progress"), "{reason}");
+            assert!(*tick >= 2 * crate::progress::STALL, "{tick}");
+        }
+        s => panic!("{s:?}"),
+    }
+}

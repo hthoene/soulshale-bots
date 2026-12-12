@@ -400,6 +400,10 @@ impl NetherTrip {
 }
 
 impl Goal for NetherTrip {
+    fn expects_progress(&self) -> bool {
+        true
+    }
+
     fn name(&self) -> String {
         let task = self
             .inner

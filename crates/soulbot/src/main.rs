@@ -211,6 +211,12 @@ enum Cmd {
         /// Also print the bot's decisions and notes (why it did what it did).
         #[arg(long)]
         verbose: bool,
+        /// RCON address of the server (`host:port`): successes are checked on the server.
+        #[arg(long, requires = "rcon_password_file")]
+        rcon: Option<String>,
+        /// File holding the RCON password.
+        #[arg(long)]
+        rcon_password_file: Option<PathBuf>,
         #[arg(long)]
         tcp: Option<SocketAddr>,
         #[arg(long)]
@@ -431,11 +437,21 @@ async fn run_tasks(cmd: Cmd) -> Result<(), String> {
         only,
         count,
         verbose,
+        rcon,
+        rcon_password_file,
         tcp,
         http,
     } = cmd
     else {
         return Ok(());
+    };
+    let rcon = match (rcon, rcon_password_file) {
+        (Some(addr), Some(file)) => {
+            let pass =
+                std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+            Some((addr, pass.trim().to_owned()))
+        }
+        _ => None,
     };
     let fleet = fleet(&server)?;
     listen(&fleet, tcp, http);
@@ -447,6 +463,7 @@ async fn run_tasks(cmd: Cmd) -> Result<(), String> {
         only,
         count,
         verbose,
+        rcon,
     };
     soulbot::tasks::run(&fleet, &spec).await
 }

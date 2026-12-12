@@ -18,6 +18,12 @@ pub struct Task {
     pub budget: u64,
     /// How often it is picked, relative to the others.
     pub weight: u32,
+    /// What a verified success is worth: the task's difficulty (a stick is 1, blaze rods 10).
+    pub points: u32,
+    /// Dangerous without gear and food (fights, deep mines, the Nether): not given to a bot
+    /// that carries no weapon or no food, and ended by a death (a player who died there does
+    /// not walk back in empty-handed).
+    pub risky: bool,
     pub when: When,
 }
 
@@ -72,6 +78,8 @@ pub struct Situation {
     /// Hurt or hungry with nothing safe to eat: food comes before any other task, as for a
     /// player (natural regeneration needs a full food bar).
     pub needs_food: bool,
+    /// No weapon or no food carried (after a death, say): nothing risky.
+    pub bare: bool,
 }
 
 impl Situation {
@@ -115,6 +123,8 @@ pub const TASKS: &[Task] = &[
         goal: || json!({"type": "obtain", "item": "stick", "more": 32}),
         budget: 8 * MINUTE,
         weight: 3,
+        points: 1,
+        risky: false,
         when: When::Always,
     },
     Task {
@@ -122,6 +132,8 @@ pub const TASKS: &[Task] = &[
         goal: || json!({"type": "obtain", "item": "stone_pickaxe", "more": 1}),
         budget: 12 * MINUTE,
         weight: 2,
+        points: 1,
+        risky: false,
         when: When::Always,
     },
     Task {
@@ -129,6 +141,8 @@ pub const TASKS: &[Task] = &[
         goal: || json!({"type": "obtain", "item": "cobblestone", "more": 32}),
         budget: 12 * MINUTE,
         weight: 2,
+        points: 1,
+        risky: false,
         when: When::Always,
     },
     Task {
@@ -136,6 +150,8 @@ pub const TASKS: &[Task] = &[
         goal: || json!({"type": "obtain", "item": "coal", "more": 8}),
         budget: 20 * MINUTE,
         weight: 2,
+        points: 2,
+        risky: false,
         when: When::Always,
     },
     Task {
@@ -143,6 +159,8 @@ pub const TASKS: &[Task] = &[
         goal: || json!({"type": "obtain", "item": "iron_ingot", "more": 3}),
         budget: 45 * MINUTE,
         weight: 3,
+        points: 4,
+        risky: false,
         when: When::Always,
     },
     Task {
@@ -150,6 +168,8 @@ pub const TASKS: &[Task] = &[
         goal: || json!({"type": "obtain", "item": "charcoal", "more": 4}),
         budget: 20 * MINUTE,
         weight: 1,
+        points: 2,
+        risky: false,
         when: When::Always,
     },
     Task {
@@ -157,6 +177,8 @@ pub const TASKS: &[Task] = &[
         goal: || json!({"type": "food", "points": 20}),
         budget: 15 * MINUTE,
         weight: 3,
+        points: 2,
+        risky: false,
         when: When::Always,
     },
     Task {
@@ -164,6 +186,8 @@ pub const TASKS: &[Task] = &[
         goal: || json!({"type": "build", "shape": "hut", "block": "cobblestone", "size": 3}),
         budget: 15 * MINUTE,
         weight: 1,
+        points: 1,
+        risky: false,
         when: When::Always,
     },
     Task {
@@ -171,6 +195,8 @@ pub const TASKS: &[Task] = &[
         goal: || json!({"type": "armour", "pieces": 1}),
         budget: 40 * MINUTE,
         weight: 2,
+        points: 4,
+        risky: false,
         when: When::ArmourMissing,
     },
     Task {
@@ -178,6 +204,8 @@ pub const TASKS: &[Task] = &[
         goal: || json!({"type": "travel", "distance": 300}),
         budget: 15 * MINUTE,
         weight: 1,
+        points: 2,
+        risky: false,
         when: When::Always,
     },
     Task {
@@ -185,6 +213,8 @@ pub const TASKS: &[Task] = &[
         goal: || json!({"type": "kill", "entity": "zombie", "count": 1}),
         budget: 6 * MINUTE,
         weight: 4,
+        points: 3,
+        risky: true,
         when: When::Night,
     },
     Task {
@@ -192,6 +222,8 @@ pub const TASKS: &[Task] = &[
         goal: || json!({"type": "sleep"}),
         budget: 4 * MINUTE,
         weight: 4,
+        points: 1,
+        risky: false,
         when: When::NightWithBed,
     },
     Task {
@@ -199,6 +231,8 @@ pub const TASKS: &[Task] = &[
         goal: || json!({"type": "trade", "item": "emerald", "count": 1}),
         budget: 10 * MINUTE,
         weight: 2,
+        points: 2,
+        risky: false,
         when: When::Villager,
     },
     Task {
@@ -206,6 +240,8 @@ pub const TASKS: &[Task] = &[
         goal: || json!({"type": "breed"}),
         budget: 10 * MINUTE,
         weight: 2,
+        points: 2,
+        risky: false,
         when: When::Herd,
     },
     Task {
@@ -213,6 +249,8 @@ pub const TASKS: &[Task] = &[
         goal: || json!({"type": "obtain", "item": "diamond_pickaxe", "more": 1}),
         budget: 60 * MINUTE,
         weight: 2,
+        points: 8,
+        risky: true,
         when: When::IronPick,
     },
     Task {
@@ -220,6 +258,8 @@ pub const TASKS: &[Task] = &[
         goal: || json!({"type": "nether"}),
         budget: 60 * MINUTE,
         weight: 2,
+        points: 5,
+        risky: true,
         when: When::NetherReady,
     },
     Task {
@@ -227,6 +267,8 @@ pub const TASKS: &[Task] = &[
         goal: || json!({"type": "nether", "task": {"type": "obtain", "item": "netherrack", "more": 16}}),
         budget: 60 * MINUTE,
         weight: 2,
+        points: 5,
+        risky: true,
         when: When::NetherReady,
     },
     Task {
@@ -234,6 +276,8 @@ pub const TASKS: &[Task] = &[
         goal: || json!({"type": "nether", "task": {"type": "obtain", "item": "quartz", "more": 6}}),
         budget: 60 * MINUTE,
         weight: 2,
+        points: 6,
+        risky: true,
         when: When::NetherReady,
     },
     Task {
@@ -241,6 +285,8 @@ pub const TASKS: &[Task] = &[
         goal: || json!({"type": "nether", "bring": {"bow": 1, "arrow": 24}, "task": {"type": "fortress", "item": "blaze_rod", "more": 2}}),
         budget: 90 * MINUTE,
         weight: 2,
+        points: 10,
+        risky: true,
         when: When::NetherReady,
     },
     Task {
@@ -248,6 +294,8 @@ pub const TASKS: &[Task] = &[
         goal: || json!({"type": "nether", "task": {"type": "fortress", "item": "nether_wart", "more": 3}}),
         budget: 90 * MINUTE,
         weight: 1,
+        points: 8,
+        risky: true,
         when: When::NetherReady,
     },
     Task {
@@ -255,6 +303,8 @@ pub const TASKS: &[Task] = &[
         goal: || json!({"type": "nether", "task": {"type": "barter", "count": 2}}),
         budget: 60 * MINUTE,
         weight: 2,
+        points: 8,
+        risky: true,
         when: When::NetherReady,
     },
     Task {
@@ -262,6 +312,8 @@ pub const TASKS: &[Task] = &[
         goal: || json!({"type": "obtain", "item": "ender_pearl", "more": 1}),
         budget: 8 * MINUTE,
         weight: 3,
+        points: 5,
+        risky: true,
         when: When::NightPearls,
     },
     Task {
@@ -269,6 +321,8 @@ pub const TASKS: &[Task] = &[
         goal: || json!({"type": "stronghold", "eyes": 3}),
         budget: 120 * MINUTE,
         weight: 3,
+        points: 15,
+        risky: true,
         when: When::EyesReady,
     },
     Task {
@@ -276,6 +330,8 @@ pub const TASKS: &[Task] = &[
         goal: || json!({"type": "nether"}),
         budget: 15 * MINUTE,
         weight: 1,
+        points: 4,
+        risky: false,
         when: When::Away,
     },
 ];
@@ -307,6 +363,7 @@ pub fn pick(
         .iter()
         .filter(allowed)
         .filter(|t| t.when.holds(s))
+        .filter(|t| !(t.risky && s.bare))
         .collect();
     if open.len() > 1 {
         open.retain(|t| Some(t.id) != last);
@@ -375,6 +432,13 @@ mod tests {
         };
         assert!((0..20).all(|i| pick(7, i, None, &away, &[]).map(|t| t.id) == Some("home")));
         assert!(!a.iter().any(|id| id.starts_with("nether") || *id == "home"));
+        // Empty-handed at night: no night fight.
+        let bare_night = Situation {
+            night: true,
+            bare: true,
+            ..Situation::default()
+        };
+        assert!((0..40).all(|i| pick(7, i, None, &bare_night, &[]).is_some_and(|t| !t.risky)));
     }
 
     #[test]

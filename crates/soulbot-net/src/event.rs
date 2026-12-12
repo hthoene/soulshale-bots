@@ -169,6 +169,8 @@ pub enum Event {
         /// The int at index 16: `Creeper.DATA_SWELL_DIR` for creepers, `Slime.DATA_ID_SIZE`
         /// for slimes and magma cubes.
         int16: Option<i32>,
+        /// `Entity.DATA_AIR_SUPPLY_ID`: ticks of breath left (300 when full).
+        air: Option<i32>,
     },
     /// `set_equipment`: what an entity wears and holds (equipment slot ordinal, stack).
     Equipment {
@@ -647,8 +649,10 @@ const LIVING_FLAGS_INDEX: u8 = 8;
 const MOB_FLAGS_INDEX: u8 = 15;
 /// `Creeper.DATA_SWELL_DIR`.
 const SWELL_INDEX: u8 = 16;
+/// `Entity.DATA_AIR_SUPPLY_ID`.
+const AIR_INDEX: u8 = 1;
 
-/// Entity data: the item of item entities, the pose, the health (index 9 as a float; the
+/// Entity data: the air supply, the item of item entities, the pose, the health (index 9 as a float; the
 /// world model keeps it for living entities only), the living and mob flags and the int at
 /// index 16. Decoding stops at the first value of a type it does not know; what was read
 /// before is kept.
@@ -656,6 +660,7 @@ fn entity_data(r: &mut Reader<'_>) -> Result<Option<Event>> {
     let id = r.varint()?;
     let (mut item, mut pose, mut health) = (None, None, None);
     let (mut living_flags, mut mob_flags, mut int16) = (None, None, None);
+    let mut air = None;
     loop {
         let index = r.u8()?;
         if index == 0xFF {
@@ -673,8 +678,10 @@ fn entity_data(r: &mut Reader<'_>) -> Result<Option<Event>> {
             8 => r.skip(1)?,
             1 => {
                 let v = r.varint()?;
-                if index == SWELL_INDEX {
-                    int16 = Some(v);
+                match index {
+                    SWELL_INDEX => int16 = Some(v),
+                    AIR_INDEX => air = Some(v),
+                    _ => {}
                 }
             }
             12 | 14 | 15 | 19 => {
@@ -732,7 +739,7 @@ fn entity_data(r: &mut Reader<'_>) -> Result<Option<Event>> {
             _ => break,
         }
     }
-    let flags = living_flags.is_some() || mob_flags.is_some() || int16.is_some();
+    let flags = living_flags.is_some() || mob_flags.is_some() || int16.is_some() || air.is_some();
     if item.is_none() && pose.is_none() && health.is_none() && !flags {
         return Ok(None);
     }
@@ -744,6 +751,7 @@ fn entity_data(r: &mut Reader<'_>) -> Result<Option<Event>> {
         living_flags,
         mob_flags,
         int16,
+        air,
     }))
 }
 

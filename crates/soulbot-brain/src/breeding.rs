@@ -92,6 +92,10 @@ fn choose_kind(ctx: &mut Ctx<'_>) -> Option<(u16, BlockPos)> {
 }
 
 impl Goal for BreedGoal {
+    fn expects_progress(&self) -> bool {
+        true
+    }
+
     fn name(&self) -> String {
         match self.kind {
             Some(k) => format!("breed {}", soulbot_data::entity_name(k)),

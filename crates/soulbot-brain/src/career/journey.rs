@@ -57,6 +57,10 @@ fn horizontal(a: (i32, i32), b: BlockPos) -> u32 {
 }
 
 impl Goal for Journey {
+    fn expects_progress(&self) -> bool {
+        true
+    }
+
     fn name(&self) -> String {
         let h = self.heading.map_or_else(
             || "a seeded heading".to_owned(),

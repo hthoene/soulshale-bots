@@ -272,6 +272,10 @@ impl GearUp {
 }
 
 impl Goal for GearUp {
+    fn expects_progress(&self) -> bool {
+        true
+    }
+
     fn name(&self) -> String {
         match &self.working {
             Some(w) => format!("gear up to {}: {} ({})", self.label, w.piece, w.goal.name()),
@@ -505,6 +509,10 @@ impl Armour {
 }
 
 impl Goal for Armour {
+    fn expects_progress(&self) -> bool {
+        true
+    }
+
     fn name(&self) -> String {
         self.inner
             .as_ref()

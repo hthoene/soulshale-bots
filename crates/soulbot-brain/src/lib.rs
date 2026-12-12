@@ -21,6 +21,8 @@ pub mod goals;
 pub mod hunger;
 pub mod nether;
 pub mod planner;
+pub mod progress;
+pub mod recover;
 pub mod reflex;
 pub mod skills;
 pub mod stronghold;
@@ -291,6 +293,12 @@ pub trait Goal: Debug + Send {
     fn plan(&self) -> Option<serde_json::Value> {
         None
     }
+    /// Whether the goal is work that shows progress (items gained or used, getting
+    /// somewhere): a goal that expects it and shows none for a while is stalled (see
+    /// [`progress`]). Waiting goals (idle, follow, listening for chat) do not.
+    fn expects_progress(&self) -> bool {
+        false
+    }
 }
 
 /// State of the goal as a whole.
@@ -323,6 +331,9 @@ struct Direct {
     skill: Box<dyn Skill>,
     started: u64,
 }
+
+/// Ticks of breath below which the bot always swims for air (five seconds).
+pub const LOW_AIR: i32 = 100;
 
 /// How long a block the bot failed to get to is left alone (two minutes).
 const AVOID_TICKS: u64 = 2400;
@@ -362,6 +373,12 @@ pub struct Brain {
     avoid: Vec<(BlockPos, u64)>,
     /// See [`Ctx::avoid_mobs`].
     avoid_mobs: Vec<(i32, u64)>,
+    /// Whether the goal gets anywhere (see [`progress`]).
+    progress: progress::Progress,
+    /// The running step only moves the bot to try another place (a stalled goal).
+    relocating: bool,
+    /// When the next recovery at low health may start (after one gave up).
+    recover_rest: u64,
 }
 
 impl Brain {
@@ -390,6 +407,9 @@ impl Brain {
             hand: wear::HandWatch::default(),
             avoid: Vec::new(),
             avoid_mobs: Vec::new(),
+            progress: progress::Progress::default(),
+            relocating: false,
+            recover_rest: 0,
         }
     }
 
@@ -405,6 +425,8 @@ impl Brain {
         self.failures = 0;
         self.keep_at = 0;
         self.started = ctx.tick;
+        self.relocating = false;
+        self.progress.reset(ctx.world, ctx.tick);
         ctx.out.decide(format!("goal: {}", self.goal.name()));
     }
 
@@ -438,27 +460,38 @@ impl Brain {
             .resume(progress);
     }
 
-    /// Hunger: a hungry bot without food gets some before it goes on with its goal.
+    /// Needs before the goal: a hungry bot without food gets some first; a bot low on health
+    /// stops its work, eats and heals first (see [`recover`]).
     fn check_needs(&mut self, ctx: &mut Ctx<'_>) {
         if ctx.tick < self.hunger_check || self.busy() {
             return;
         }
         self.hunger_check = ctx.tick + 100;
-        let feeds = ctx.keep.iter().any(|&i| util::safe_food_value(i) > 0)
-            || self.goal.name().starts_with("get food");
-        if self.parked.is_some()
-            || feeds
-            || !matches!(self.state, GoalState::Active)
-            || !hunger::needs_food(ctx)
-        {
+        if self.parked.is_some() || !matches!(self.state, GoalState::Active) {
             return;
         }
-        ctx.out.decide("hungry and no food: getting food first");
+        let feeds = ctx.keep.iter().any(|&i| util::safe_food_value(i) > 0)
+            || self.goal.name().starts_with("get food");
+        let need: Box<dyn Goal> = if !feeds && hunger::needs_food(ctx) {
+            ctx.out.decide("hungry and no food: getting food first");
+            Box::new(hunger::GetFood::new(hunger::ENOUGH))
+        } else if ctx.tick >= self.recover_rest && recover::needs_rest(ctx) {
+            ctx.out.decide(format!(
+                "health {:.0} (food {}): stopping {} to recover first",
+                ctx.world.player.health,
+                ctx.world.player.food,
+                self.goal.name()
+            ));
+            self.recover_rest = ctx.tick + 1200;
+            Box::new(recover::Recover::default())
+        } else {
+            return;
+        };
         if let Some(mut s) = self.skill.take() {
             s.cancel(ctx);
         }
         self.recovering = false;
-        let need: Box<dyn Goal> = Box::new(hunger::GetFood::new(hunger::ENOUGH));
+        self.relocating = false;
         self.parked = Some(std::mem::replace(&mut self.goal, need));
         self.failures = 0;
     }
@@ -471,6 +504,7 @@ impl Brain {
         ctx.out.decide(format!("back to {}", main.name()));
         self.goal = main;
         self.failures = 0;
+        self.progress.reset(ctx.world, ctx.tick);
         true
     }
 
@@ -546,6 +580,7 @@ impl Brain {
                 return;
             }
             self.step_failed(&name, why, s.target(), s.target_mob(), ctx);
+            self.relocating = false;
             if !std::mem::take(&mut self.recovering) {
                 self.goal.finished(&name, &Status::Failed(why.to_owned()));
             }
@@ -627,11 +662,19 @@ impl Brain {
     fn decide(&mut self, ctx: &mut Ctx<'_>) {
         let tool_broke = self.hand.broke(ctx.world);
         if (self.reflexes.switches.any() || self.reflex.is_some()) && self.run_reflexes(ctx) {
-            if let Some((kind, _)) = &self.reflex {
+            if let Some(kind) = self.reflex.as_ref().map(|(k, _)| *k) {
                 let why = format!("interrupted by reflex {}", kind.name());
                 self.cancel_direct(ctx, &why);
+                // Danger, a meal, the night: time the goal cannot use (picking up and
+                // lighting up are part of the work).
+                if !matches!(kind, reflex::Kind::Collect | reflex::Kind::Torch) {
+                    self.progress.hold(ctx.tick);
+                }
             }
             return;
+        }
+        if self.direct.is_some() {
+            self.progress.hold(ctx.tick);
         }
         if let Some(d) = self.direct.as_mut() {
             let status = d.skill.tick(ctx);
@@ -662,6 +705,9 @@ impl Brain {
             self.failures = 0;
         }
         if !matches!(self.state, GoalState::Active) {
+            return;
+        }
+        if self.watch_progress(ctx) {
             return;
         }
         if tool_broke && let Some(mut s) = self.skill.take() {
@@ -730,6 +776,7 @@ impl Brain {
                     self.pause_until = ctx.tick + rest_ticks(ctx.rng);
                 }
             }
+            self.relocating = false;
             if !std::mem::take(&mut self.recovering) {
                 self.goal.finished(&name, &status);
             }
@@ -759,6 +806,65 @@ impl Brain {
         }
     }
 
+    /// The goal shows no progress (see [`progress`]): first another place (the resource,
+    /// the mob or the way may just not be here), then the goal is given up, so a different
+    /// task comes instead of the same retry loop. True when it acted this tick.
+    fn watch_progress(&mut self, ctx: &mut Ctx<'_>) -> bool {
+        if self.parked.is_some() || !self.goal.expects_progress() {
+            self.progress.hold(ctx.tick);
+            return false;
+        }
+        self.progress.observe(ctx.world, ctx.tick, !self.relocating);
+        let idle = self.progress.idle(ctx.tick);
+        if idle < progress::STALL || self.busy() {
+            return false;
+        }
+        let why = format!(
+            "no progress for {} s: no item gained or used, nowhere got",
+            idle / 20
+        );
+        if let Some(mut s) = self.skill.take() {
+            s.cancel(ctx);
+            // What it was after is left alone for longer than after a failed step.
+            if let Some(p) = s.target() {
+                self.avoid.retain(|&(q, _)| q != p);
+                self.avoid.push((p, ctx.tick + 3 * AVOID_TICKS));
+            }
+            if let Some(id) = s.target_mob() {
+                self.avoid_mobs.retain(|&(q, _)| q != id);
+                self.avoid_mobs.push((id, ctx.tick + 3 * AVOID_TICKS));
+            }
+            if !std::mem::take(&mut self.recovering) {
+                self.goal.finished(&s.name(), &Status::Failed(why.clone()));
+            }
+        }
+        self.recovering = false;
+        self.relocating = false;
+        self.upkeep = None;
+        self.progress.hold(ctx.tick);
+        if self.progress.stage == progress::Stage::Working {
+            ctx.out
+                .decide(format!("{}: {why}: trying another place", self.goal.name()));
+            self.progress.stage = progress::Stage::Moved;
+            self.skill = Some(Box::new(skills::Explore::surface(40, 2)));
+            self.recovering = true;
+            self.relocating = true;
+            return true;
+        }
+        let reason = format!("{why}, also after trying another place");
+        ctx.out.decide(format!("stalled: {reason}"));
+        if self.goal.give_up(&reason, ctx) {
+            self.failures = 0;
+            self.progress.reset(ctx.world, ctx.tick);
+        } else {
+            self.state = GoalState::Failed {
+                tick: ctx.tick,
+                reason,
+            };
+        }
+        true
+    }
+
     /// Whether the bot is shut in (steps keep failing because walking leads nowhere).
     fn stuck(ctx: &Ctx<'_>) -> bool {
         soulbot_path::enclosed(ctx.world, ctx.data, util::standing_block(ctx))
@@ -775,7 +881,10 @@ impl Brain {
         let want = want.filter(|w| {
             self.reflex.is_some() || !w.can_wait(ctx.world.player.health) || !self.busy()
         });
-        let diving = self.skill.as_ref().is_some_and(|s| s.holds_breath());
+        // A dive surfaces by itself, but never on its last breath (a dive that lost track
+        // of time, or one resumed after a restart with the air already used).
+        let diving =
+            self.skill.as_ref().is_some_and(|s| s.holds_breath()) && ctx.world.player.air > LOW_AIR;
         let want = want.filter(|w| !(diving && w.kind() == reflex::Kind::Surface));
         match (&mut self.reflex, want) {
             (Some((kind, _)), Some(w)) if *kind == w.kind() => {}
