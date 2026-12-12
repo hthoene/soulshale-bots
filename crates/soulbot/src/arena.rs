@@ -307,7 +307,12 @@ async fn setup(
             cx + h,
             cz + h
         ),
-        format!("tp @s {cx}.5 {} {cz}.5 0 0", y + 1),
+        format!(
+            "tp @s {} {} {} 0 0",
+            crate::centre(cx),
+            y + 1,
+            crate::centre(cz)
+        ),
         "kill @e[type=!player,distance=..48]".to_owned(),
         "clear @s".to_owned(),
         "effect clear @s".to_owned(),
@@ -362,10 +367,10 @@ async fn setup(
             fleet,
             bot,
             &format!(
-                "summon {kind} {}.5 {} {}.5 {{{nbt}}}",
-                cx + dx,
+                "summon {kind} {} {} {} {{{nbt}}}",
+                crate::centre(cx + dx),
                 y + 1,
-                cz + dz
+                crate::centre(cz + dz)
             ),
         )
         .await?;
