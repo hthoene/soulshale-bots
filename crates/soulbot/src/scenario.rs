@@ -12,9 +12,6 @@
 //! ends, the bot dies or the duration is over. Only the play session is a scenario recording:
 //! it starts with the bots in place, so its players' ways stay small enough to replay.
 //!
-//! Session recording covers the Overworld: a scenario in another dimension is played and
-//! reported, but has nothing to replay (`"replay": false`).
-//!
 //! The bots need operator rights (level 2) on the server.
 
 use std::path::{Path, PathBuf};
@@ -153,11 +150,6 @@ impl Scenario {
             registry.create(&goal_spec(Some(g))?)?;
         }
         Ok(())
-    }
-
-    /// Whether the play session can be replayed (session recording covers the Overworld).
-    pub fn replayable(&self) -> bool {
-        self.dimension == "overworld"
     }
 
     fn goal(&self, i: usize) -> Result<Value, String> {
@@ -383,7 +375,8 @@ impl<'a> Run<'a> {
         let mut line = json!({
             "scenario": self.sc.name,
             "dimension": self.sc.dimension,
-            "replay": self.sc.replayable(),
+            // Session recording covers every dimension: each play session is replayed.
+            "replay": true,
             "seed": self.seed,
             "started": started,
             "bots": self.names,
