@@ -31,8 +31,22 @@ const SPOT_DIRECTIONS: i32 = 16;
 const SHOT_FROM_HERE: f64 = 40.0;
 /// Shots at one crystal before it is left for later.
 const CRYSTAL_SHOTS: u32 = 5;
-/// A breath cloud closer than this is left (a dragon fireball's cloud grows to 7 blocks).
-pub const BREATH_ROOM: f64 = 7.5;
+/// Room kept to the edge of a breath cloud (its radius as the server sends it).
+pub const BREATH_MARGIN: f64 = 1.5;
+/// The radius of a dragon fireball's cloud when it lands (it grows to 7 blocks).
+const FIREBALL_CLOUD: f64 = 3.0;
+/// The radius assumed for a cloud whose radius the server has not sent: the largest a
+/// fireball's cloud grows to.
+const UNKNOWN_CLOUD: f64 = 7.0;
+/// `EnderDragonPhase` ids of the sitting phases (flaming, scanning, attacking).
+const SITTING: [i32; 3] = [5, 6, 7];
+/// `EnderDragonPhase.DYING`: a dragon killed in flight keeps 1 health while it dies.
+const DYING: i32 = 9;
+
+/// Whether the bot saw the dragon die: no health left, or in its dying phase.
+fn dying(dragon: &Entity) -> bool {
+    dragon.health.is_some_and(|h| h <= 0.0) || dragon.phase == Some(DYING)
+}
 /// The dragon perches within this horizontal distance of the portal's centre.
 const PERCH_RADIUS: f64 = 6.0;
 /// Ticks a goal waits for the dragon to show up before it gives up.
@@ -103,21 +117,7 @@ fn crystal_aim(c: &Entity) -> [f64; 3] {
 /// horizontally (Vanilla's arrow: speed 3, drag 0.99, gravity 0.05 a tick), on the flat
 /// branch; `None` out of range.
 pub fn arrow_pitch(h: f64, dy: f64) -> Option<f64> {
-    let height_at = |pitch: f64| {
-        let (s, c) = pitch.to_radians().sin_cos();
-        let (mut x, mut y, mut vx, mut vy) = (0.0, 0.0, 3.0 * c, 3.0 * s);
-        for _ in 0..200 {
-            if x + vx >= h {
-                let f = (h - x) / vx;
-                return Some(y + vy * f);
-            }
-            x += vx;
-            y += vy;
-            vx *= 0.99;
-            vy = vy * 0.99 - 0.05;
-        }
-        None
-    };
+    let height_at = |pitch: f64| arrow_height(h, pitch);
     let (mut lo, mut hi) = (-60.0_f64, 60.0_f64);
     if height_at(hi).is_none_or(|y| y < dy) {
         return None;
@@ -133,13 +133,111 @@ pub fn arrow_pitch(h: f64, dy: f64) -> Option<f64> {
     Some(hi)
 }
 
-/// Where to look to hit `target` from `eye` with a full draw (none: out of range).
-fn static_aim(eye: [f64; 3], target: [f64; 3]) -> Option<[f64; 3]> {
-    let (dx, dz) = (target[0] - eye[0], target[2] - eye[2]);
-    let h = dx.hypot(dz);
-    let pitch = arrow_pitch(h, target[1] - eye[1])?;
+/// The arc of a fully drawn arrow shot at `pitch`: its points (horizontal distance,
+/// height), one a tick, up to `h` blocks away (the last one there); `None` when it falls
+/// short (Vanilla's arrow: speed 3, drag 0.99, gravity 0.05 a tick).
+fn arrow_arc(h: f64, pitch: f64) -> Option<Vec<(f64, f64)>> {
+    let (s, c) = pitch.to_radians().sin_cos();
+    let (mut x, mut y, mut vx, mut vy) = (0.0, 0.0, 3.0 * c, 3.0 * s);
+    let mut out = Vec::new();
+    for _ in 0..200 {
+        if vx <= 1e-6 {
+            return None;
+        }
+        if x + vx >= h {
+            let f = (h - x) / vx;
+            out.push((h, y + vy * f));
+            return Some(out);
+        }
+        x += vx;
+        y += vy;
+        out.push((x, y));
+        vx *= 0.99;
+        vy = vy * 0.99 - 0.05;
+    }
+    None
+}
+
+/// The height an arrow shot at `pitch` has `h` blocks away.
+fn arrow_height(h: f64, pitch: f64) -> Option<f64> {
+    arrow_arc(h, pitch).and_then(|a| a.last().map(|p| p.1))
+}
+
+/// The pitch of the high branch: steeper than the one that reaches highest at `h`, the
+/// arrow coming down onto `dy` from above (a lob over an edge in the way).
+pub fn lob_pitch(h: f64, dy: f64) -> Option<f64> {
+    let (top, top_y) = (0..86)
+        .filter_map(|p| arrow_height(h, f64::from(p)).map(|y| (f64::from(p), y)))
+        .max_by(|a, b| a.1.total_cmp(&b.1))?;
+    if top_y < dy {
+        return None;
+    }
+    let (mut lo, mut hi) = (top, 85.0_f64);
+    if arrow_height(h, hi).is_some_and(|y| y >= dy) {
+        return None;
+    }
+    for _ in 0..40 {
+        let mid = (lo + hi) / 2.0;
+        if arrow_height(h, mid).is_some_and(|y| y >= dy) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    Some(lo)
+}
+
+/// The pitch for a shot from `eye` at `target`: flat, or lobbed.
+fn shot_pitch(eye: [f64; 3], target: [f64; 3], lob: bool) -> Option<f64> {
+    let h = (target[0] - eye[0]).hypot(target[2] - eye[2]);
+    let dy = target[1] - eye[1];
+    if lob {
+        lob_pitch(h, dy)
+    } else {
+        arrow_pitch(h, dy)
+    }
+}
+
+/// Where to look to hit `target` from `eye` with a full draw, flat or lobbed (none: out of
+/// range).
+fn static_aim(eye: [f64; 3], target: [f64; 3], lob: bool) -> Option<[f64; 3]> {
+    let h = (target[0] - eye[0]).hypot(target[2] - eye[2]);
+    let pitch = shot_pitch(eye, target, lob)?;
     let up = pitch.to_radians().tan() * h;
     Some([target[0], eye[1] + up, target[2]])
+}
+
+/// Whether the arc of a shot from `eye` at `target` passes no block that stops an arrow.
+fn arc_clear(world: &World, eye: [f64; 3], target: [f64; 3], lob: bool) -> bool {
+    let (dx, dz) = (target[0] - eye[0], target[2] - eye[2]);
+    let h = dx.hypot(dz);
+    if h < 1e-6 {
+        return false;
+    }
+    let (ux, uz) = (dx / h, dz / h);
+    let Some(arc) = shot_pitch(eye, target, lob).and_then(|p| arrow_arc(h, p)) else {
+        return false;
+    };
+    let mut from = eye;
+    for (x, y) in arc {
+        let to = [eye[0] + ux * x, eye[1] + y, eye[2] + uz * x];
+        let mut blocks = line_blocks(from, to);
+        if x < h {
+            blocks.push(BlockPos::containing(to[0], to[1], to[2]));
+        }
+        if blocks.iter().any(|&p| stops_arrow(world, p, false)) {
+            return false;
+        }
+        from = to;
+    }
+    true
+}
+
+/// The shot that reaches `target` from `eye` past every block: flat first, else lobbed.
+fn free_shot(world: &World, eye: [f64; 3], target: [f64; 3]) -> Option<bool> {
+    [false, true]
+        .into_iter()
+        .find(|&lob| arc_clear(world, eye, target, lob))
 }
 
 /// The highest feet level shots are taken from: the island's ground (a little above the
@@ -148,22 +246,23 @@ fn ground_top(world: &World) -> i32 {
     portal_top(world).map_or(GROUND_TOP, |p| p.y + 10)
 }
 
-/// Whether an arrow from `eye` reaches the crystal: in the bow's range and nothing in its way.
-fn clear_shot(world: &World, eye: [f64; 3], crystal: &Entity) -> bool {
+/// Whether an arrow from `eye` reaches the crystal in the bow's range with nothing in its
+/// way, and whether it is lobbed.
+fn clear_shot(world: &World, eye: [f64; 3], crystal: &Entity) -> Option<bool> {
     let aim = crystal_aim(crystal);
-    (aim[0] - eye[0]).hypot(aim[2] - eye[2]) <= SHOT_FROM_HERE
-        && static_aim(eye, aim).is_some()
-        && !line_blocks(eye, aim)
-            .iter()
-            .any(|&p| stops_arrow(world, p, false))
+    if (aim[0] - eye[0]).hypot(aim[2] - eye[2]) > SHOT_FROM_HERE {
+        return None;
+    }
+    free_shot(world, eye, aim)
 }
 
-/// A place to shoot a crystal from: the feet block, and the bars in the way (when they are
-/// to be broken first).
+/// A place to shoot a crystal from: the feet block, the bars in the way (when they are to
+/// be broken first), and whether the arrow is lobbed.
 #[derive(Debug, Clone)]
 struct Spot {
     feet: BlockPos,
     bars: Vec<BlockPos>,
+    lob: bool,
 }
 
 /// The nearest place on the ground (to the bot) from which an arrow flies to the crystal
@@ -173,11 +272,7 @@ fn find_spot(ctx: &Ctx<'_>, crystal: &Entity, through_bars: bool) -> Option<Spot
     let aim = crystal_aim(crystal);
     let me = ctx.body.pos;
     // Not into the dragon's breath.
-    let clouds: Vec<[f64; 3]> = w
-        .nearby_entities(200.0, |e| e.name() == "area_effect_cloud")
-        .iter()
-        .map(|e| e.pos)
-        .collect();
+    let clouds = clouds(w, 200.0);
     let mut best: Option<(f64, Spot)> = None;
     for r in SPOT_RANGE {
         for k in 0..SPOT_DIRECTIONS {
@@ -188,8 +283,8 @@ fn find_spot(ctx: &Ctx<'_>, crystal: &Entity, through_bars: bool) -> Option<Spot
             let Some(feet) = stand_in_column(w, x, z, top) else {
                 continue;
             };
-            let breath = clouds.iter().any(|c| {
-                (c[0] - f64::from(x) - 0.5).hypot(c[2] - f64::from(z) - 0.5) < BREATH_ROOM + 3.0
+            let breath = clouds.iter().any(|(c, r)| {
+                (c[0] - f64::from(x) - 0.5).hypot(c[2] - f64::from(z) - 0.5) < r + 3.0
             });
             if breath {
                 continue;
@@ -199,7 +294,18 @@ fn find_spot(ctx: &Ctx<'_>, crystal: &Entity, through_bars: bool) -> Option<Spot
                 f64::from(feet.y) + 1.62,
                 f64::from(feet.z) + 0.5,
             ];
-            if static_aim(eye, aim).is_none() {
+            if !through_bars {
+                // An arc past every block (lobbed over the pillar's edge when it must).
+                if let Some(lob) = free_shot(w, eye, aim) {
+                    let d = (eye[0] - me[0]).hypot(eye[2] - me[2]);
+                    if best.as_ref().is_none_or(|(b, _)| d < *b) {
+                        let bars = Vec::new();
+                        best = Some((d, Spot { feet, bars, lob }));
+                    }
+                }
+                continue;
+            }
+            if static_aim(eye, aim, false).is_none() {
                 continue;
             }
             let line = line_blocks(eye, aim);
@@ -215,7 +321,14 @@ fn find_spot(ctx: &Ctx<'_>, crystal: &Entity, through_bars: bool) -> Option<Spot
                 .collect();
             let d = (eye[0] - me[0]).hypot(eye[2] - me[2]);
             if best.as_ref().is_none_or(|(b, _)| d < *b) {
-                best = Some((d, Spot { feet, bars }));
+                best = Some((
+                    d,
+                    Spot {
+                        feet,
+                        bars,
+                        lob: false,
+                    },
+                ));
             }
         }
         if best.is_some() {
@@ -237,9 +350,12 @@ fn portal_top(world: &World) -> Option<BlockPos> {
         })
 }
 
-/// Whether the dragon sits on the exit portal (perched: close above its centre, hardly
-/// moving).
+/// Whether the dragon sits on the exit portal: in a sitting phase (when the server sent
+/// its phase) close above the portal's centre.
 fn perched(world: &World, dragon: &Entity) -> bool {
+    if dragon.phase.is_some_and(|p| !SITTING.contains(&p)) {
+        return false;
+    }
     let Some(top) = portal_top(world) else {
         return false;
     };
@@ -269,23 +385,47 @@ pub fn part_boxes(dragon: &Entity) -> [(i32, [f64; 3], [f64; 3]); 3] {
     })
 }
 
-/// A breath cloud (an area effect cloud) or a dragon fireball the bot is in or next to.
-pub fn breath_near(ctx: &Ctx<'_>) -> Option<[f64; 3]> {
-    breath_within(ctx, BREATH_ROOM)
+/// How far sideways a breath cloud or a dragon fireball harms: a cloud's radius as the
+/// server sent it, a fireball's cloud as it lands.
+fn harm_radius(e: &Entity) -> f64 {
+    match e.name() {
+        "area_effect_cloud" if e.radius > 0.0 => f64::from(e.radius),
+        "area_effect_cloud" => UNKNOWN_CLOUD,
+        _ => FIREBALL_CLOUD,
+    }
 }
 
-/// A breath cloud or dragon fireball within `room` blocks sideways.
-pub fn breath_within(ctx: &Ctx<'_>, room: f64) -> Option<[f64; 3]> {
-    ctx.world
-        .nearby_entities(room + 3.0, |e| {
+/// The breath clouds and dragon fireballs within `range`: where they are, how wide they harm.
+fn clouds(world: &World, range: f64) -> Vec<([f64; 3], f64)> {
+    world
+        .nearby_entities(range, |e| {
             matches!(e.name(), "area_effect_cloud" | "dragon_fireball")
         })
         .iter()
-        .find(|e| {
-            let (dx, dz) = (e.pos[0] - ctx.body.pos[0], e.pos[2] - ctx.body.pos[2]);
-            dx.hypot(dz) < room && (e.pos[1] - ctx.body.pos[1]).abs() < 3.0
+        .map(|e| (e.pos, harm_radius(e)))
+        .collect()
+}
+
+/// The cloud a body with its feet at `feet` stands in or within `margin` blocks of (a cloud
+/// harms what its flat box, half a block high, touches).
+fn cloud_at(clouds: &[([f64; 3], f64)], feet: [f64; 3], margin: f64) -> Option<([f64; 3], f64)> {
+    clouds
+        .iter()
+        .find(|(c, r)| {
+            let dy = feet[1] - c[1];
+            (c[0] - feet[0]).hypot(c[2] - feet[2]) < r + margin && dy > -2.8 && dy < 1.5
         })
-        .map(|e| e.pos)
+        .copied()
+}
+
+/// A breath cloud or dragon fireball the bot is in or within `margin` blocks of: where it
+/// is and how wide it harms.
+pub fn breath_within(ctx: &Ctx<'_>, margin: f64) -> Option<([f64; 3], f64)> {
+    cloud_at(
+        &clouds(ctx.world, UNKNOWN_CLOUD + margin + 3.0),
+        ctx.body.pos,
+        margin,
+    )
 }
 
 /// The goal: kill the ender dragon (`count` times, for a goal that counts kills).
@@ -305,6 +445,8 @@ pub struct DragonGoal {
     crystal: Option<i32>,
     started: u64,
     seen_at: u64,
+    /// The dragon's health last written to the log (it is noted as it drops).
+    noted_health: f32,
 }
 
 impl DragonGoal {
@@ -319,6 +461,7 @@ impl DragonGoal {
             crystal: None,
             started: 0,
             seen_at: 0,
+            noted_health: f32::MAX,
         }
     }
 
@@ -374,9 +517,9 @@ impl DragonGoal {
         // From where it stands, when the arrow's way is free (a player shoots before walking).
         if ctx.body.on_ground
             && ctx.world.feet().y <= ground_top(ctx.world)
-            && clear_shot(ctx.world, ctx.body.eye(), &crystal)
+            && let Some(lob) = clear_shot(ctx.world, ctx.body.eye(), &crystal)
         {
-            return Some(Plan::Skill(Box::new(Shoot::crystal(crystal.id))));
+            return Some(Plan::Skill(Box::new(Shoot::crystal(crystal.id, lob))));
         }
         if let Some(spot) = find_spot(ctx, &crystal, false) {
             return Some(Self::shoot_from(ctx, &crystal, &spot));
@@ -409,7 +552,7 @@ impl DragonGoal {
         let feet = ctx.world.feet();
         let (dx, dz) = (feet.x - spot.feet.x, feet.z - spot.feet.z);
         if dx.abs() <= 1 && dz.abs() <= 1 && (feet.y - spot.feet.y).abs() <= 1 {
-            return Plan::Skill(Box::new(Shoot::crystal(crystal.id)));
+            return Plan::Skill(Box::new(Shoot::crystal(crystal.id, spot.lob)));
         }
         Plan::Skill(Box::new(GoTo::new(
             PathGoal::Near(spot.feet, 1.0),
@@ -491,12 +634,9 @@ impl Goal for DragonGoal {
         if self.started == 0 {
             self.started = ctx.tick;
         }
-        // A kill counts only when the bot saw the dragon at no health (its death).
+        // A kill counts only when the bot saw the dragon die (no health, or its dying phase).
         for e in ctx.world.entities.values() {
-            if e.name() == "ender_dragon"
-                && e.health.is_some_and(|h| h <= 0.0)
-                && !self.dead.contains(&e.id)
-            {
+            if e.name() == "ender_dragon" && dying(e) && !self.dead.contains(&e.id) {
                 self.dead.push(e.id);
                 self.killed += 1;
                 ctx.out.decide("dragon: it died".to_owned());
@@ -510,14 +650,22 @@ impl Goal for DragonGoal {
         }
         let dragon = ctx
             .world
-            .nearby_entities(300.0, |e| {
-                e.name() == "ender_dragon" && e.health.is_none_or(|h| h > 0.0)
-            })
+            .nearby_entities(300.0, |e| e.name() == "ender_dragon" && !dying(e))
             .first()
             .map(|e| (*e).clone());
         match dragon {
             Some(d) => {
                 self.seen_at = ctx.tick;
+                if let Some(h) = d.health
+                    && (h <= self.noted_health - 10.0 || h >= self.noted_health + 10.0)
+                {
+                    self.noted_health = h;
+                    let phase = d
+                        .phase
+                        .map_or_else(|| "unknown".to_owned(), |p| p.to_string());
+                    ctx.out
+                        .note(format!("dragon: health {h:.0} (seen now), phase {phase}"));
+                }
                 Self::dragon(ctx, &d)
             }
             None if ctx.tick > self.started.max(self.seen_at) + NO_DRAGON => {
@@ -558,6 +706,8 @@ impl Goal for DragonGoal {
 pub struct Shoot {
     target: i32,
     crystal: bool,
+    /// A crystal shot lobbed (the arrow coming down onto it from above).
+    lob: bool,
     drawn_at: Option<u64>,
     released_at: Option<u64>,
     last_pos: Option<[f64; 3]>,
@@ -566,10 +716,11 @@ pub struct Shoot {
 }
 
 impl Shoot {
-    fn crystal(target: i32) -> Self {
+    fn crystal(target: i32, lob: bool) -> Self {
         Self {
             target,
             crystal: true,
+            lob,
             drawn_at: None,
             released_at: None,
             last_pos: None,
@@ -581,15 +732,15 @@ impl Shoot {
     fn dragon(target: i32) -> Self {
         Self {
             crystal: false,
-            ..Self::crystal(target)
+            ..Self::crystal(target, false)
         }
     }
 }
 
 /// Ticks of drawing for a full shot.
 const FULL_DRAW: u64 = 21;
-/// Ticks an arrow may fly to a crystal.
-const ARROW_FLIGHT: u64 = 40;
+/// Ticks an arrow may fly to a crystal (a lob is long in the air).
+const ARROW_FLIGHT: u64 = 120;
 
 impl Skill for Shoot {
     fn name(&self) -> String {
@@ -636,7 +787,7 @@ impl Skill for Shoot {
         }
         let eye = ctx.body.eye();
         let aim = if self.crystal {
-            static_aim(eye, crystal_aim(&t))
+            static_aim(eye, crystal_aim(&t), self.lob)
         } else {
             Some(tactics::bow_aim(eye, t.center(), self.velocity))
         };
@@ -667,8 +818,29 @@ impl Skill for Shoot {
     }
 }
 
-/// The sword at the perched dragon's head (the part the view ray meets is hit): up to it,
-/// a hit at full cooldown, away once it takes off or breathes at the bot.
+/// Where the perched dragon's head points (a unit vector on the ground).
+fn facing(dragon: &Entity) -> (f64, f64) {
+    let (s, c) = f64::from(dragon.yaw).to_radians().sin_cos();
+    (s, -c)
+}
+
+/// Whether a body with its feet at `p` stands where the dragon's wings throw a player
+/// (`EnderDragon.knockBack`, also while it sits: the wing boxes grown by 4 sideways and 2
+/// up and down, moved 2 down; a push up every tick it stays there). That is up to 6 blocks
+/// before and behind its middle and 10.5 to each side; a margin for the player's width.
+fn in_wings(dragon: &Entity, p: [f64; 3]) -> bool {
+    let (fx, fz) = facing(dragon);
+    let (dx, dz) = (p[0] - dragon.pos[0], p[2] - dragon.pos[2]);
+    let along = dx * fx + dz * fz;
+    let side = dz * fx - dx * fz;
+    let dy = p[1] - dragon.pos[1];
+    along.abs() < 7.0 && side.abs() < 11.5 && dy > -4.5 && dy < 4.5
+}
+
+/// The sword at the perched dragon's head, which takes full damage: from in front of it,
+/// out of the reach of its wings (they throw a player up into the air) and out of its
+/// breath. While no such place is free (its breath lies before its head) the bot waits out
+/// of harm's way. Done once it takes off.
 #[derive(Debug)]
 pub struct HitDragon {
     dragon: i32,
@@ -676,7 +848,14 @@ pub struct HitDragon {
     replan_at: u64,
     last_attack: u64,
     hits: u32,
+    /// Where the bot stands to hit (or waits), and whether it hits from there.
+    stand: Option<([f64; 3], bool)>,
+    noted: bool,
 }
+
+/// Farther than this from its place the bot walks a path; nearer it steers itself around
+/// the breath and the wings.
+const STEER_RANGE: f64 = 14.0;
 
 impl HitDragon {
     fn new(dragon: i32) -> Self {
@@ -686,7 +865,106 @@ impl HitDragon {
             replan_at: 0,
             last_attack: 0,
             hits: 0,
+            stand: None,
+            noted: false,
         }
+    }
+
+    fn safe(d: &Entity, clouds: &[([f64; 3], f64)], p: [f64; 3], margin: f64) -> bool {
+        !in_wings(d, p) && cloud_at(clouds, p, margin).is_none()
+    }
+
+    /// The place nearest to the bot in front of the head to hit it from (`true`), or, with
+    /// none free, a safe place to wait at (`false`).
+    fn place(ctx: &Ctx<'_>, d: &Entity, head: ([f64; 3], [f64; 3])) -> Option<([f64; 3], bool)> {
+        let clouds = clouds(ctx.world, 40.0);
+        let me = ctx.body.pos;
+        let (min, max) = head;
+        let (fx, fz) = facing(d);
+        let c = [(min[0] + max[0]) / 2.0, (min[2] + max[2]) / 2.0];
+        let top = soulbot_net::floor_i32(max[1]) + 1;
+        let near = |a: &[f64; 3]| (a[0] - me[0]).hypot(a[2] - me[2]) + (a[1] - me[1]).abs();
+        let mut best: Option<(f64, [f64; 3])> = None;
+        for ahead in [0.9, 1.6, 2.3] {
+            for side in [-1.4, -0.7, 0.0, 0.7, 1.4] {
+                let x = c[0] + fx * ahead - fz * side;
+                let z = c[1] + fz * ahead + fx * side;
+                let Some(feet) = stand_in_column(
+                    ctx.world,
+                    soulbot_net::floor_i32(x),
+                    soulbot_net::floor_i32(z),
+                    top,
+                ) else {
+                    continue;
+                };
+                let at = [x, f64::from(feet.y), z];
+                let eye = [at[0], at[1] + 1.62, at[2]];
+                if tactics::box_distance(eye, min, max) > tactics::REACH - 0.4
+                    || !Self::safe(d, &clouds, at, BREATH_MARGIN + 0.5)
+                {
+                    continue;
+                }
+                if best.is_none_or(|(b, _)| near(&at) < b) {
+                    best = Some((near(&at), at));
+                }
+            }
+        }
+        if let Some((_, at)) = best {
+            return Some((at, true));
+        }
+        if Self::safe(d, &clouds, me, BREATH_MARGIN + 1.0) {
+            return Some((me, false));
+        }
+        // Out of the way: a place on a ring around the dragon.
+        for k in 0..24 {
+            let a = f64::from(k) * std::f64::consts::TAU / 24.0;
+            let (x, z) = (d.pos[0] + 14.0 * a.cos(), d.pos[2] + 14.0 * a.sin());
+            let Some(feet) = stand_in_column(
+                ctx.world,
+                soulbot_net::floor_i32(x),
+                soulbot_net::floor_i32(z),
+                ground_top(ctx.world),
+            ) else {
+                continue;
+            };
+            let at = [x, f64::from(feet.y), z];
+            if Self::safe(d, &clouds, at, BREATH_MARGIN + 1.0)
+                && best.is_none_or(|(b, _)| near(&at) < b)
+            {
+                best = Some((near(&at), at));
+            }
+        }
+        best.map(|(_, at)| (at, false))
+    }
+
+    /// Straight towards `to`, turned aside from breath and wings ahead.
+    fn steer(ctx: &mut Ctx<'_>, d: &Entity, to: [f64; 3]) {
+        let clouds = clouds(ctx.world, 40.0);
+        let me = ctx.body.pos;
+        let (dx, dz) = (to[0] - me[0], to[2] - me[2]);
+        let len = dx.hypot(dz);
+        if len < 0.3 {
+            return;
+        }
+        let base = dz.atan2(dx);
+        let ahead = |a: f64| {
+            (1..=3).all(|k| {
+                let r = f64::from(k).min(len);
+                let p = [me[0] + r * a.cos(), me[1], me[2] + r * a.sin()];
+                Self::safe(d, &clouds, p, BREATH_MARGIN) || !Self::safe(d, &clouds, me, 0.0)
+            })
+        };
+        let turn = [0.0_f64, 30.0, -30.0, 60.0, -60.0, 90.0, -90.0]
+            .into_iter()
+            .map(|t| base + t.to_radians())
+            .find(|&a| ahead(a))
+            .unwrap_or(base);
+        let yaw = ctx.out.look.map_or(ctx.body.yaw, |l| l.0);
+        let (fwd, strafe) = tactics::keys_towards(yaw, turn.cos(), turn.sin());
+        let c = &mut ctx.out.controls;
+        c.forward = fwd;
+        c.strafe = strafe;
+        c.jump = ctx.body.horizontal_collision;
     }
 }
 
@@ -699,32 +977,65 @@ impl Skill for HitDragon {
         let Some(d) = ctx.world.entities.get(&self.dragon).cloned() else {
             return Status::Done;
         };
-        if d.health.is_some_and(|h| h <= 0.0) || !perched(ctx.world, &d) {
+        if dying(&d) || !perched(ctx.world, &d) {
             return Status::Done;
         }
-        if breath_near(ctx).is_some() {
-            return Status::Failed("dragon breath".to_owned());
+        if breath_within(ctx, 0.3).is_some() {
+            return Status::Failed("in the dragon's breath".to_owned());
         }
-        let eye = ctx.body.eye();
         let parts = part_boxes(&d);
-        let (_, hmin, hmax) = parts[0];
-        let head = [
-            (hmin[0] + hmax[0]) / 2.0,
-            (hmin[1] + hmax[1]) / 2.0,
-            (hmin[2] + hmax[2]) / 2.0,
-        ];
-        let reach = tactics::box_distance(eye, hmin, hmax);
-        if reach > tactics::REACH - 0.2 {
-            if self.walk.is_none() || ctx.tick >= self.replan_at {
-                let at = BlockPos::containing(head[0], hmin[1], head[2]);
-                self.walk =
-                    Some(GoTo::new(PathGoal::Near(at, 2.0), "to the dragon's head").walk_only());
-                self.replan_at = ctx.tick + 10;
+        let (_, min, max) = parts[0];
+        // Where to stand: looked at again as the dragon turns and its breath comes and goes.
+        if self.stand.is_none() || ctx.tick >= self.replan_at {
+            let stand = Self::place(ctx, &d, (min, max));
+            if stand.is_none() && !self.noted {
+                self.noted = true;
+                ctx.out.note(format!(
+                    "dragon: no place to hit its head ({:.1} {:.1} {:.1}) from",
+                    min[0], min[1], min[2]
+                ));
             }
-            if let Some(w) = self.walk.as_mut()
-                && let Status::Failed(e) = w.tick(ctx)
-            {
-                return Status::Failed(e);
+            self.stand = stand;
+            self.replan_at = ctx.tick + 10;
+        }
+        let head = [
+            (min[0] + max[0]) / 2.0,
+            (min[1] + max[1]) / 2.0,
+            (min[2] + max[2]) / 2.0,
+        ];
+        ctx.out.look_at(ctx.body, head);
+        let eye = ctx.body.eye();
+        let in_reach = tactics::box_distance(eye, min, max) <= tactics::REACH - 0.2;
+        let clouds_now = clouds(ctx.world, 40.0);
+        let here_safe = Self::safe(&d, &clouds_now, ctx.body.pos, BREATH_MARGIN);
+        let Some((stand, hit)) = self.stand else {
+            return Status::Running;
+        };
+        let me = ctx.body.pos;
+        let far = (stand[0] - me[0]).hypot(stand[2] - me[2]);
+        if !(hit && in_reach && here_safe) {
+            if far > STEER_RANGE {
+                let at = BlockPos::containing(stand[0], stand[1], stand[2]);
+                if self.walk.is_none() {
+                    self.walk = Some(
+                        GoTo::new(PathGoal::Near(at, 2.0), "to the perched dragon").walk_only(),
+                    );
+                }
+                if let Some(w) = self.walk.as_mut() {
+                    match w.tick(ctx) {
+                        Status::Failed(e) => {
+                            self.walk = None;
+                            return Status::Failed(e);
+                        }
+                        Status::Done => self.walk = None,
+                        Status::Running => {}
+                    }
+                }
+            } else {
+                self.walk = None;
+                if far > 0.4 || !here_safe {
+                    Self::steer(ctx, &d, stand);
+                }
             }
             return Status::Running;
         }
@@ -734,17 +1045,15 @@ impl Skill for HitDragon {
         {
             return Status::Running;
         }
-        ctx.out.look_at(ctx.body, head);
         let held = ctx.world.inventory.main_hand().item;
         let ready = ctx.tick >= self.last_attack + util::attack_interval(held);
         if !ready || !ctx.aimed(10.0) {
             return Status::Running;
         }
         // The part the view ray meets first, within reach and before any block.
-        let to = head;
         let hit = parts
             .iter()
-            .filter(|(_, min, max)| tactics::ray_hits_box(eye, to, *min, *max))
+            .filter(|(_, min, max)| tactics::ray_hits_box(eye, head, *min, *max))
             .filter(|(_, min, max)| tactics::box_distance(eye, *min, *max) <= tactics::REACH)
             .min_by(|a, b| {
                 tactics::box_distance(eye, a.1, a.2)
@@ -766,5 +1075,26 @@ impl Skill for HitDragon {
             self.hits += 1;
         }
         Status::Running
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lobbed_arrows_come_down_onto_a_high_target() {
+        // 30 blocks away, 40 up (a crystal on a tall pillar seen from the ground).
+        let flat = arrow_pitch(30.0, 40.0).expect("flat shot");
+        let lob = lob_pitch(30.0, 40.0).expect("lobbed shot");
+        assert!(lob > flat + 5.0, "{flat} {lob}");
+        for p in [flat, lob] {
+            let y = arrow_height(30.0, p).expect("reaches");
+            assert!((y - 40.0).abs() < 0.05, "{p}: {y}");
+        }
+        // The lob falls onto the target: its last step goes down.
+        let arc = arrow_arc(30.0, lob).expect("arc");
+        let n = arc.len();
+        assert!(arc[n - 1].1 < arc[n - 2].1);
     }
 }

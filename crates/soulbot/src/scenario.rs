@@ -642,6 +642,7 @@ impl<'a> Run<'a> {
             for name in &self.names {
                 statuses.push(self.status(name).await);
             }
+            self.trace(&statuses, ticks);
             if let Some(t) = statuses[0]
                 .as_ref()
                 .and_then(|s| s.get("tick"))
@@ -676,6 +677,31 @@ impl<'a> Run<'a> {
             bots.push(self.bot_result(name, o).await);
         }
         (ticks, bots)
+    }
+
+    /// One line per playing bot every two seconds in the log: where it is, how it fares and
+    /// what it does (the play session's timeline next to its decisions).
+    fn trace(&self, statuses: &[Option<Value>], ticks: u64) {
+        let Some(path) = &self.log else {
+            return;
+        };
+        if ticks % 40 >= 20 {
+            return;
+        }
+        for (name, s) in self.names.iter().zip(statuses) {
+            let Some(s) = s else {
+                continue;
+            };
+            let field = |k: &str| s.get(k).cloned().unwrap_or(Value::Null);
+            append(
+                path,
+                &json!({
+                    "bot": name, "kind": "trace", "scenario": self.sc.name, "tick": ticks,
+                    "pos": field("pos"), "health": field("health"), "food": field("food"),
+                    "air": field("air"), "reflex": field("reflex"), "activity": field("activity"),
+                }),
+            );
+        }
     }
 
     /// A bot's result with what the runner reads of it at the end.

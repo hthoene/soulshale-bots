@@ -199,6 +199,8 @@ pub enum Event {
         byte17: Option<u8>,
         /// The int at index 17: `Guardian.DATA_ID_ATTACK_TARGET` (0: none).
         int17: Option<i32>,
+        /// The float at index 8: `AreaEffectCloud.DATA_RADIUS`.
+        float8: Option<f32>,
     },
     /// `set_equipment`: what an entity wears and holds (equipment slot ordinal, stack).
     Equipment {
@@ -708,6 +710,8 @@ const SWELL_INDEX: u8 = 16;
 const AIR_INDEX: u8 = 1;
 /// `Shulker.DATA_PEEK_ID` (byte), `Guardian.DATA_ID_ATTACK_TARGET` (int).
 const INDEX_17: u8 = 17;
+/// `AreaEffectCloud.DATA_RADIUS` (float; a byte, the living flags, on living entities).
+const INDEX_8: u8 = 8;
 
 /// Entity data: the air supply, the item of item entities, the pose, the health (index 9 as a float; the
 /// world model keeps it for living entities only), the living and mob flags and the int at
@@ -719,6 +723,7 @@ fn entity_data(r: &mut Reader<'_>) -> Result<Option<Event>> {
     let (mut living_flags, mut mob_flags, mut int16) = (None, None, None);
     let mut air = None;
     let (mut villager, mut byte17, mut int17) = (None, None, None);
+    let mut float8 = None;
     loop {
         let index = r.u8()?;
         if index == 0xFF {
@@ -768,8 +773,10 @@ fn entity_data(r: &mut Reader<'_>) -> Result<Option<Event>> {
             }
             3 => {
                 let v = r.f32()?;
-                if index == HEALTH_INDEX {
-                    health = Some(v);
+                match index {
+                    HEALTH_INDEX => health = Some(v),
+                    INDEX_8 => float8 = Some(v),
+                    _ => {}
                 }
             }
             7 => item = Some(ItemStack::decode_plain(r)?),
@@ -803,7 +810,8 @@ fn entity_data(r: &mut Reader<'_>) -> Result<Option<Event>> {
         || air.is_some()
         || villager.is_some()
         || byte17.is_some()
-        || int17.is_some();
+        || int17.is_some()
+        || float8.is_some();
     if item.is_none() && pose.is_none() && health.is_none() && !flags {
         return Ok(None);
     }
@@ -819,6 +827,7 @@ fn entity_data(r: &mut Reader<'_>) -> Result<Option<Event>> {
         villager,
         byte17,
         int17,
+        float8,
     }))
 }
 

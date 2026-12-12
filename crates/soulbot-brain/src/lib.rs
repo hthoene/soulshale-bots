@@ -701,7 +701,14 @@ impl Brain {
     }
 
     pub fn tick(&mut self, ctx: &mut Ctx<'_>) {
-        self.breath = if ctx.body.eyes_in_water {
+        // Water breathing (a turtle shell's ten seconds after the head was above water, a
+        // potion, a conduit) keeps the air where it is.
+        let p = &ctx.world.player;
+        let breathing =
+            p.effect("water_breathing").is_some() || p.effect("conduit_power").is_some();
+        self.breath = if breathing {
+            self.breath.max(p.air)
+        } else if ctx.body.eyes_in_water {
             self.breath - 1
         } else {
             (self.breath + 4).min(soulbot_world::MAX_AIR)
@@ -965,7 +972,13 @@ impl Brain {
         // used).
         let holding = self.skill.as_ref().is_some_and(|s| s.holds_breath())
             || self.reflex.as_ref().is_some_and(|(_, s)| s.holds_breath());
-        self.reflexes.holding_breath = holding && self.air(ctx.world) > LOW_AIR;
+        // Under water breathing (a turtle shell's ten seconds, a potion, a conduit) there is
+        // no need to go up for air.
+        let p = &ctx.world.player;
+        let breathing =
+            p.effect("water_breathing").is_some() || p.effect("conduit_power").is_some();
+        self.reflexes.holding_breath =
+            (holding && self.air(ctx.world) > LOW_AIR) || (breathing && p.air > LOW_AIR);
         let want = self
             .reflexes
             .wanted(ctx, self.reflex.as_ref().map(|(k, _)| *k));

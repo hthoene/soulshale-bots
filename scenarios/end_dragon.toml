@@ -5,7 +5,8 @@ at = [60, 64, 0]
 radius = 20
 bots = 3
 difficulty = "normal"
-duration = 6000
-items = ["iron_sword", "bow", "arrow 64", "bread 16", "cobblestone 64", "water_bucket"]
-armour = ["iron_helmet", "iron_chestplate", "iron_leggings", "iron_boots"]
+duration = 12000
+# What a player brings to the End: diamond sword and armour, a bow with two stacks of arrows.
+items = ["diamond_sword", "bow", "arrow 64", "arrow 64", "cooked_beef 16", "cobblestone 64", "water_bucket"]
+armour = ["diamond_helmet", "diamond_chestplate", "diamond_leggings", "diamond_boots"]
 goals = ["kill:ender_dragon:1", "kill:enderman:2", "kill:ender_dragon:1"]
