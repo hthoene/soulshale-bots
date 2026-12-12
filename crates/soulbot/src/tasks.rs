@@ -343,7 +343,8 @@ impl Runner<'_> {
             villager,
             armour_worn: u32::try_from(worn).unwrap_or(4),
             herd: self.herd().await,
-            iron_pick: has("iron_pickaxe") > 0,
+            // Three ingots are an iron pickaxe the plan crafts on the way to diamonds.
+            iron_pick: has("iron_pickaxe") > 0 || has("iron_ingot") >= 3,
             diamond_pick: has("diamond_pickaxe") + has("netherite_pickaxe") > 0,
             obsidian: u32::try_from(has("obsidian")).unwrap_or(u32::MAX),
             portal,

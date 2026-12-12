@@ -1,8 +1,9 @@
 //! Finding a stronghold like a player: eyes of ender (blaze powder and ender pearls), one
 //! thrown into the open sky shows the way, a second one thrown some way to the side crosses
 //! the first line at the stronghold; on the way the eyes that drop are picked up again.
-//! Where an eye sinks into the ground the bot digs down until the End portal frames are in
-//! view and walks into the portal room. Entering the End is not part of it.
+//! Where an eye sinks into the ground the bot digs down (through the sea floor when the
+//! stronghold lies under the sea) until the stronghold's walls or the End portal frames are
+//! in view and walks into the portal room. Entering the End is not part of it.
 
 use std::sync::{Arc, Mutex};
 
@@ -15,7 +16,7 @@ use soulbot_world::sight;
 
 use crate::career::Journey;
 use crate::planner::{self, Next};
-use crate::skills::{CollectDrops, Explore, GoTo};
+use crate::skills::{CollectDrops, Explore, GoTo, SeaShaft};
 use crate::util::{self, Held};
 use crate::{Action, Ctx, Goal, Plan, Skill, Status};
 
@@ -25,12 +26,26 @@ const FRAME_SIGHT: i32 = 96;
 const SIDE_STEP: f64 = 40.0;
 /// The step that walks to the side of the first line.
 const SIDE_WALK: &str = "to the side for a second eye";
-/// Within this distance of the crossing the bot throws again to see the eye sink.
-const CLOSE: f64 = 40.0;
+/// Within this distance of the crossing the bot throws again to see the eye sink (Vanilla's
+/// eye goes down within 12 blocks of the stronghold).
+const NEAR: f64 = 8.0;
+/// From this distance on the crossing is gone to by path instead of in travel legs.
+const PATH_NEAR: f64 = 64.0;
 /// The longest travel leg between two checks of the heading.
 const TRAVEL_LEG: f64 = 400.0;
-/// Down to this height the bot digs at the stronghold before it searches around.
-const DIG_Y: i32 = 8;
+/// How far down the bot digs in one go at the stronghold (they lie deep, far below the
+/// view of the frames from the surface).
+const DIG_STEP: i32 = 24;
+/// From this distance on the portal room is gone to by path (squared blocks are compared).
+const ROOM_PATH: i64 = 40;
+/// The walk into the portal room.
+const ROOM_WALK: &str = "the End portal room";
+/// Health below which the bot heals before a dive.
+const HEAL_FIRST: f32 = 14.0;
+/// Tries to pick up one dropped eye before it is left where it is (under water, in lava).
+const PICKUP_TRIES: u32 = 3;
+/// How close stronghold walls must be to count as reached while digging down.
+const WALL_SIGHT: i32 = 16;
 /// Searches around the stronghold before the goal gives up.
 const MAX_SEARCHES: u32 = 4;
 /// Failed steps in a row before the goal gives up.
@@ -71,6 +86,36 @@ pub fn crossing(a: &Sighting, b: &Sighting) -> Option<[f64; 2]> {
     Some([a.from[0] + a.dir[0] * t, a.from[1] + a.dir[1] * t])
 }
 
+/// The crossing of a new sighting with the earlier one it makes the widest angle with,
+/// among those thrown at least 16 blocks away (lines from nearly the same place cross
+/// anywhere).
+pub fn best_crossing(earlier: &[Sighting], s: &Sighting) -> Option<[f64; 2]> {
+    earlier
+        .iter()
+        .filter(|e| !e.sank && (e.from[0] - s.from[0]).hypot(e.from[1] - s.from[1]) >= 16.0)
+        .filter_map(|e| {
+            let angle = (e.dir[0] * s.dir[1] - e.dir[1] * s.dir[0]).abs();
+            crossing(e, s).map(|c| (angle, c))
+        })
+        .max_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, c)| c)
+}
+
+/// Blocks strongholds are built of.
+fn stronghold_blocks() -> Vec<u16> {
+    [
+        "stone_bricks",
+        "mossy_stone_bricks",
+        "cracked_stone_bricks",
+        "infested_stone_bricks",
+        "infested_mossy_stone_bricks",
+        "infested_cracked_stone_bricks",
+    ]
+    .into_iter()
+    .filter_map(soulbot_data::block)
+    .collect()
+}
+
 /// The goal `stronghold`.
 #[derive(Debug)]
 pub struct Stronghold {
@@ -85,6 +130,14 @@ pub struct Stronghold {
     side: Option<f64>,
     side_tries: u32,
     journey: Option<Journey>,
+    /// Digging down at the stronghold has begun (the column is left for good).
+    dug_in: bool,
+    /// A throw where the lines crossed did not sink: the stronghold is close.
+    near_miss: bool,
+    /// Dropped eyes (entity ids), once per try to pick one up.
+    pickups: Vec<i32>,
+    /// A dive for the sea shaft was given up: a breath before the next.
+    dived: bool,
     searches: u32,
     fails: u32,
     frame: Option<BlockPos>,
@@ -108,6 +161,10 @@ impl Stronghold {
             side: None,
             side_tries: 0,
             journey: None,
+            dug_in: false,
+            near_miss: false,
+            pickups: Vec::new(),
+            dived: false,
             searches: 0,
             fails: 0,
             frame: None,
@@ -136,9 +193,7 @@ impl Stronghold {
                 "stronghold: the eye flew towards heading {:.0}°",
                 s.dir[1].atan2(s.dir[0]).to_degrees().rem_euclid(360.0)
             ));
-            if let Some(prev) = self.sightings.last()
-                && let Some(c) = crossing(prev, &s)
-            {
+            if let Some(c) = best_crossing(&self.sightings, &s) {
                 ctx.out.decide(format!(
                     "stronghold: the two lines cross at {:.0} {:.0}",
                     c[0], c[1]
@@ -176,9 +231,17 @@ impl Stronghold {
             ));
             return Some(Plan::Done);
         }
+        // Far below or under the sea: digging down comes first (at the frames when no eye
+        // has sunk yet).
+        if self.close.is_none() {
+            self.close = Some([f64::from(first.x) + 0.5, f64::from(first.z) + 0.5]);
+        }
+        if ctx.body.in_water || !self.dug_in || feet.dist_sq(first) > ROOM_PATH * ROOM_PATH {
+            return None;
+        }
         Some(Plan::Skill(Box::new(GoTo::new(
             PathGoal::Near(first.up(), 3.0),
-            "the End portal room",
+            ROOM_WALK,
         ))))
     }
 
@@ -205,21 +268,74 @@ impl Stronghold {
         })
     }
 
-    /// Down at the place the eye sank, then around it.
+    /// Down at the place the eye sank (a dry shaft through the sea floor first when it is
+    /// under water) until the stronghold's walls are close, then into it and around.
     fn dig_down(&mut self, ctx: &mut Ctx<'_>, at: [f64; 2]) -> Plan {
         let feet = ctx.world.feet();
         let (x, z) = (soulbot_net::floor_i32(at[0]), soulbot_net::floor_i32(at[1]));
-        let dx = f64::from(feet.x - x);
-        let dz = f64::from(feet.z - z);
-        if dx.hypot(dz) > 6.0 && feet.y > DIG_Y + 1 {
-            return Plan::Skill(Box::new(GoTo::new(
-                PathGoal::Column(x, z, 3.0),
-                "where the eye sank",
-            )));
+        // In the sea above the stronghold: a dry shaft through the sea floor at the column.
+        if ctx.body.in_water {
+            let (dx, dz) = (f64::from(feet.x - x), f64::from(feet.z - z));
+            if dx.hypot(dz) > 3.0 {
+                return Plan::Skill(Box::new(GoTo::new(
+                    PathGoal::Column(x, z, 2.0),
+                    "where the eye sank",
+                )));
+            }
+            if ctx.world.player.health < HEAL_FIRST {
+                // Hurt: healing up at the surface first (a dive costs air and some health).
+                return Plan::Wait;
+            }
+            ctx.out
+                .decide("stronghold: under the sea, a dry shaft through the sea floor".to_owned());
+            let shaft = SeaShaft::new(feet.x, feet.z);
+            return Plan::Skill(Box::new(if self.dived {
+                shaft.after_dive()
+            } else {
+                shaft
+            }));
         }
-        if feet.y > DIG_Y + 1 {
+        let bricks = stronghold_blocks();
+        let wall = util::nearest_block(ctx, WALL_SIGHT, |s| bricks.contains(&s.block().0));
+        if let Some(b) = wall {
+            if !self.dug_in {
+                ctx.out
+                    .decide(format!("stronghold: its walls are in view at {b}"));
+                self.dug_in = true;
+            }
+            if self.searches == 0 && feet.dist_sq(b) > 9 {
+                self.searches = 1;
+                return Plan::Skill(Box::new(GoTo::new(
+                    PathGoal::Near(b, 2.5),
+                    "into the stronghold",
+                )));
+            }
+        } else if !self.dug_in {
+            let (dx, dz) = (f64::from(feet.x - x), f64::from(feet.z - z));
+            if dx.hypot(dz) > 3.0 {
+                return Plan::Skill(Box::new(GoTo::new(
+                    PathGoal::Column(x, z, 2.0),
+                    "where the eye sank",
+                )));
+            }
+            self.dug_in = true;
+        }
+        let bottom = ctx.world.min_y + 6;
+        // The frames are known: down to their level, then to them.
+        if let Some(f) = self.frame {
+            let level = f.y + 1;
+            if feet.y > level + 2 {
+                return Plan::Skill(Box::new(GoTo::new(
+                    PathGoal::Y((feet.y - DIG_STEP).max(level)),
+                    "down to the stronghold",
+                )));
+            }
+            return Plan::Skill(Box::new(GoTo::new(PathGoal::Near(f.up(), 3.0), ROOM_WALK)));
+        }
+        if wall.is_none() && feet.y > bottom {
+            let to = (feet.y - DIG_STEP).max(bottom);
             return Plan::Skill(Box::new(GoTo::new(
-                PathGoal::Y(DIG_Y),
+                PathGoal::Y(to),
                 "down to the stronghold",
             )));
         }
@@ -266,10 +382,9 @@ impl Stronghold {
     /// A throw from firm ground: the eye is watched for a few seconds, and one thrown from
     /// the water is lost there.
     fn throw(&self, ctx: &Ctx<'_>) -> Plan {
-        if ctx.body.in_water {
-            return Plan::Skill(Box::new(Explore::surface(12, 1)));
-        }
-        if !ctx.body.on_ground {
+        // Swimming, the eye is thrown with the head above the water (it falls into the
+        // water then and floats there).
+        if ctx.body.eyes_in_water || (!ctx.body.on_ground && !ctx.body.in_water) {
             return Plan::Wait;
         }
         Plan::Skill(Box::new(ThrowEye::new(self.slot.clone())))
@@ -284,14 +399,27 @@ impl Stronghold {
         let from_last = (p[0] - last.from[0]).hypot(p[2] - last.from[1]);
         if let Some(est) = self.estimate {
             let dist = (est[0] - p[0]).hypot(est[1] - p[2]);
-            if dist > CLOSE {
-                return self.travel(ctx, est, CLOSE / 2.0);
+            if dist > PATH_NEAR {
+                return self.travel(ctx, est, PATH_NEAR / 2.0);
             }
-            if from_last > CLOSE {
+            if dist > NEAR {
+                self.journey = None;
+                return Plan::Skill(Box::new(GoTo::new(
+                    PathGoal::Column(
+                        soulbot_net::floor_i32(est[0]),
+                        soulbot_net::floor_i32(est[1]),
+                        NEAR / 2.0,
+                    ),
+                    "to where the lines cross",
+                )));
+            }
+            if from_last > NEAR {
                 return self.throw(ctx);
             }
-            // Thrown here and it did not sink: the crossing was off; on along its line.
+            // Thrown here and it did not sink: the crossing was off; a new one comes with
+            // this line, else on along it a short way.
             self.estimate = None;
+            self.near_miss = true;
             return Plan::Wait;
         }
         if self.sightings.len() == 1 && self.side_tries < 3 {
@@ -311,13 +439,15 @@ impl Stronghold {
             );
             return Plan::Skill(Box::new(GoTo::new(PathGoal::Near(at, 6.0), SIDE_WALK)));
         }
-        // No crossing (yet): along the last line and throw again.
-        if from_last >= TRAVEL_LEG * 0.75 || (self.sightings.len() == 1 && from_last >= 16.0) {
+        // No crossing (yet): along the last line and throw again (close to the stronghold
+        // after a throw that missed it, a short way).
+        let leg = if self.near_miss { 24.0 } else { TRAVEL_LEG };
+        if from_last >= leg * 0.75 || (self.sightings.len() == 1 && from_last >= 16.0) {
             return self.throw(ctx);
         }
         let ahead = [
-            last.from[0] + last.dir[0] * (from_last + TRAVEL_LEG),
-            last.from[1] + last.dir[1] * (from_last + TRAVEL_LEG),
+            last.from[0] + last.dir[0] * (from_last + leg),
+            last.from[1] + last.dir[1] * (from_last + leg),
         ];
         self.travel(ctx, ahead, 0.0)
     }
@@ -356,7 +486,9 @@ impl Goal for Stronghold {
             .first()
         {
             let at = BlockPos::containing(e.pos[0], e.pos[1] + 0.1, e.pos[2]);
-            if !crate::skills::avoided(ctx, at) {
+            let tries = self.pickups.iter().filter(|&&id| id == e.id).count();
+            if !crate::skills::avoided(ctx, at) && tries < PICKUP_TRIES as usize {
+                self.pickups.push(e.id);
                 return Plan::Skill(Box::new(CollectDrops::near(at, 3.0, 400)));
             }
         }
@@ -372,6 +504,9 @@ impl Goal for Stronghold {
     fn finished(&mut self, skill: &str, status: &Status) {
         if let Some(j) = self.journey.as_mut() {
             j.finished(skill, status);
+        }
+        if skill.contains("dry shaft") {
+            self.dived = matches!(status, Status::Failed(_));
         }
         if skill.ends_with(SIDE_WALK) && matches!(status, Status::Failed(_)) {
             // Blocked that way: the other side next time.
@@ -545,6 +680,8 @@ impl Skill for ThrowEye {
     }
 
     fn tick(&mut self, ctx: &mut Ctx<'_>) -> Status {
+        // Swimming: the head stays above the water.
+        ctx.out.controls.jump = ctx.body.in_water;
         if let Some(t) = self.thrown_at {
             return self.watch(ctx, t);
         }

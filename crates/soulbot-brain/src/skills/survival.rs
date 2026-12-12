@@ -78,6 +78,8 @@ impl Skill for Eat {
     }
 
     fn tick(&mut self, ctx: &mut Ctx<'_>) -> Status {
+        // Swimming, a meal keeps the head above water (sinking would end it half-eaten).
+        ctx.out.controls.jump = ctx.body.in_water;
         let inv = &ctx.world.inventory;
         if let Some(since) = self.using_since {
             ctx.out.controls.using_item = true;

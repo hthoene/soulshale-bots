@@ -122,6 +122,10 @@ impl Body {
         input = [input[0] * slow * 0.98, 0.0, input[2] * slow * 0.98];
         self.sprinting = c.sprint && c.forward > 0.0 && !c.sneak && !c.using_item;
         self.jump(c, world, data);
+        // `LocalPlayer.goDownInWater`: the sneak key sinks the body in water.
+        if c.sneak && self.in_water {
+            self.velocity[1] -= 0.04;
+        }
         let speed = BASE_SPEED * if self.sprinting { SPRINT_FACTOR } else { 1.0 };
         let was_on_ground = self.on_ground;
         let fall_before = self.fall_distance;

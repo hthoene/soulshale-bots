@@ -143,8 +143,9 @@ impl Digger {
             return Status::Failed("block not loaded".to_owned());
         };
         // Gone once nothing is left that the view ray hits: grass and flowers have no
-        // collision but still hide what is behind them, so they are dug too.
-        if state.outline_shape().is_empty() && state.fluid_state().is_empty() {
+        // collision but still hide what is behind them, so they are dug too. Seagrass and
+        // kelp leave the water they stood in.
+        if state.outline_shape().is_empty() {
             return Status::Done;
         }
         if let Some(at) = self.finished_at {

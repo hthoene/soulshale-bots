@@ -242,6 +242,12 @@ pub trait Skill: Debug + Send {
     fn busy(&self) -> bool {
         false
     }
+
+    /// Under water on purpose with air to spare (a dive it surfaces from itself): the
+    /// reflex that swims up whenever the head is under water waits.
+    fn holds_breath(&self) -> bool {
+        false
+    }
 }
 
 /// What a goal wants next.
@@ -769,6 +775,8 @@ impl Brain {
         let want = want.filter(|w| {
             self.reflex.is_some() || !w.can_wait(ctx.world.player.health) || !self.busy()
         });
+        let diving = self.skill.as_ref().is_some_and(|s| s.holds_breath());
+        let want = want.filter(|w| !(diving && w.kind() == reflex::Kind::Surface));
         match (&mut self.reflex, want) {
             (Some((kind, _)), Some(w)) if *kind == w.kind() => {}
             (current, Some(w)) => {

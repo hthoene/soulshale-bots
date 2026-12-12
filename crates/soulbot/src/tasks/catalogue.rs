@@ -34,7 +34,7 @@ pub enum When {
     ArmourMissing,
     /// Two animals of a kind that breeds within sight.
     Herd,
-    /// Carrying an iron pickaxe, no diamond one.
+    /// Carrying an iron pickaxe (or the ingots for one), no diamond one.
     IronPick,
     /// Ready for the Nether: a lit portal nearby, or a diamond pickaxe or ten obsidian to
     /// make one, and iron armour on.
