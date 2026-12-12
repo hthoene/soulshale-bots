@@ -96,7 +96,13 @@ pub fn fights_back(e: &Entity) -> bool {
 /// A mob the bot should defend itself against: a monster that attacks on sight, a neutral
 /// mob that is angry, or whatever hurt the bot in the last ten seconds.
 pub fn is_threat(e: &Entity, world: &World, tick: u64) -> bool {
-    if e.is_player() || !e.is_living() || e.health.is_some_and(|h| h <= 0.0) {
+    // The ender dragon is no fight for a sword swung at its middle (only its parts can be
+    // hit): the dragon goal meets it, everything else keeps out of its way.
+    if e.is_player()
+        || !e.is_living()
+        || e.health.is_some_and(|h| h <= 0.0)
+        || e.name() == "ender_dragon"
+    {
         return false;
     }
     let spider_night = matches!(e.name(), "spider" | "cave_spider") && world.is_night();
@@ -190,6 +196,8 @@ pub struct Fight {
     closer_at: u64,
     /// Fighting a water mob in the water: the breath is held, the body swims to its height.
     under_water: bool,
+    /// Under water and short of air: up until the lungs are full again.
+    refilling: bool,
 }
 
 impl Fight {
@@ -230,6 +238,7 @@ impl Fight {
             closest: f64::MAX,
             closer_at: 0,
             under_water: false,
+            refilling: false,
         }
     }
 
@@ -1041,14 +1050,21 @@ impl Fight {
             c.sneak = true;
             return;
         }
-        let spacing = tactics::spacing(seen.style, seen.reach, ready_in);
+        // A water mob is kept close: within three blocks a guardian's beam stops, and the
+        // water is too slow to dodge it in.
+        let spacing = if self.under_water {
+            Spacing::Close
+        } else {
+            tactics::spacing(seen.style, seen.reach, ready_in)
+        };
         let (mut dx, mut dz) = match spacing {
             Spacing::Close => seen.dir,
             Spacing::BackOff => (-seen.dir.0, -seen.dir.1),
             Spacing::Hold => (0.0, 0.0),
         };
         let blocking = self.using == Using::Shield;
-        let approach_shooter = seen.style == Style::Ranged && seen.reach > REACH + 1.0;
+        let approach_shooter =
+            seen.style == Style::Ranged && seen.reach > REACH + 1.0 && !self.under_water;
         if approach_shooter || (spacing != Spacing::Close && seen.style != Style::Rush) {
             self.zigzag(ctx);
             // Circle the target (left-hand side is (dz, -dx) of the direction to it).
@@ -1110,6 +1126,11 @@ impl Fight {
         // knockback keeps a melee mob out of its own reach.
         let knock = seen.style == Style::Melee
             && util::attack_interval(ctx.world.inventory.main_hand().item) < tactics::HURT_COOLDOWN;
+        let depth = if self.under_water {
+            water_above(ctx)
+        } else {
+            0
+        };
         let c = &mut ctx.out.controls;
         c.forward = fwd;
         c.strafe = strafe;
@@ -1128,13 +1149,35 @@ impl Fight {
         c.jump = crit_jump || (ctx.body.horizontal_collision && fwd > 0.0) || ctx.body.in_water;
         if self.under_water {
             // Swim to the mob's height: up with the jump key, down with sneak. Short of
-            // air, the head stays up until the lungs are filled again (diving back at once
-            // only hands the fight to the surfacing reflex, back and forth).
+            // air (what the way up takes, about half a second a block, and a reserve), the
+            // head stays up until the lungs are full again (diving back at once only hands
+            // the fight to the surfacing reflex, back and forth).
+            let air = ctx.world.player.air;
+            if air < crate::LOW_AIR + 10 * depth + 20 {
+                self.refilling = true;
+            } else if air >= soulbot_world::MAX_AIR - 10 {
+                self.refilling = false;
+            }
+            let breathe = self.refilling;
             let dy = seen.look[1] - (ctx.body.pos[1] + 0.9);
-            let breathe = ctx.world.player.air < 2 * crate::LOW_AIR;
             c.sprint = false;
             c.jump = breathe || dy > 0.3 || (ctx.body.horizontal_collision && fwd > 0.0);
             c.sneak = !breathe && dy < -0.8;
         }
     }
+}
+
+/// Water blocks above the bot's eyes up to the surface (at most 32).
+fn water_above(ctx: &Ctx<'_>) -> i32 {
+    let eye = ctx.body.eye();
+    let head = BlockPos::containing(eye[0], eye[1], eye[2]);
+    (0..32)
+        .take_while(|&i| {
+            ctx.world
+                .state(BlockPos::new(head.x, head.y + i, head.z))
+                .is_some_and(|s| !s.fluid_state().is_empty())
+        })
+        .count()
+        .try_into()
+        .unwrap_or(32)
 }

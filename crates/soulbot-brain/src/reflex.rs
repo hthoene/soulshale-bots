@@ -211,8 +211,8 @@ pub enum Want {
     /// Shut in already: close the gaps and wait there.
     Hold,
     Flee(i32),
-    /// Out of a harming cloud (dragon's breath) centred here.
-    LeaveCloud([f64; 3]),
+    /// Out of a harming cloud (dragon's breath) centred here, with its radius.
+    LeaveCloud([f64; 3], f64),
     Retreat(i32),
     Fight(i32),
     Eat,
@@ -231,7 +231,7 @@ impl Want {
             Want::Surface => Kind::Surface,
             Want::AvoidCreeper(_) => Kind::AvoidCreeper,
             Want::Shelter | Want::Hold => Kind::Shelter,
-            Want::Flee(_) | Want::LeaveCloud(_) => Kind::Flee,
+            Want::Flee(_) | Want::LeaveCloud(..) => Kind::Flee,
             Want::Retreat(_) => Kind::Retreat,
             Want::Fight(_) => Kind::Fight,
             Want::Eat => Kind::Eat,
@@ -281,8 +281,8 @@ impl Want {
             Want::Shelter => format!("losing a fight (health {health:.0}), digging in"),
             Want::Hold => format!("shut in at {feet} (health {health:.0}): sealing it, waiting"),
             Want::Flee(id) => format!("health {health:.0}, fleeing {}", mob(id)),
-            Want::LeaveCloud(c) => format!(
-                "dragon's breath at {:.0} {:.0} {:.0}, getting out of it",
+            Want::LeaveCloud(c, r) => format!(
+                "dragon's breath at {:.0} {:.0} {:.0} ({r:.1} blocks wide), getting out of it",
                 c[0], c[1], c[2]
             ),
             Want::Retreat(id) => format!("health {health:.0}, odds bad against {}", mob(id)),
@@ -305,11 +305,11 @@ impl Want {
             Want::Shelter => Box::new(Shelter::new()),
             Want::Hold => Box::new(Shelter::hold()),
             Want::Flee(id) => Box::new(Retreat::new(id, 16.0)),
-            Want::LeaveCloud(c) => Box::new(
+            Want::LeaveCloud(c, r) => Box::new(
                 crate::skills::GoTo::new(
                     PathGoal::Away(
                         BlockPos::containing(c[0], c[1], c[2]),
-                        crate::dragon::BREATH_ROOM + 4.5,
+                        r + crate::dragon::BREATH_MARGIN + 3.0,
                     ),
                     "out of the dragon's breath",
                 )
@@ -427,16 +427,16 @@ impl Reflexes {
             return Some(Want::Surface);
         }
         // Once leaving, on until well clear (not back and forth at the edge).
-        let room = crate::dragon::BREATH_ROOM
+        let margin = crate::dragon::BREATH_MARGIN
             + if current == Some(Kind::Flee) {
-                3.0
+                2.0
             } else {
                 0.0
             };
         if ok(Kind::Flee)
-            && let Some(c) = crate::dragon::breath_within(ctx, room)
+            && let Some((c, r)) = crate::dragon::breath_within(ctx, margin)
         {
-            return Some(Want::LeaveCloud(c));
+            return Some(Want::LeaveCloud(c, r));
         }
         if let Some(w) = self.combat(ctx, current) {
             return Some(w);

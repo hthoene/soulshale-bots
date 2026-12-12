@@ -7,8 +7,7 @@
 #
 # Everything runs in one systemd slice with the lowest CPU and IO weight at idle priority, and
 # `yield` freezes that slice while a more important job (a directory exists, or a unit uses CPU)
-# is working. A frozen arena keeps its memory, so when memory runs short (on the machine or in
-# the parent slice), `yield` stops the arena instead and starts it again once there is room.
+# is working.
 #
 # Successes are checked on the servers themselves over RCON (loopback only, a generated
 # password): what the bots carry, wear and where they stand, read independently of what the
@@ -42,13 +41,7 @@ MEMORY_MAX=${ARENA_MEMORY_MAX:-5G}
 YIELD_DIR=${ARENA_YIELD_DIR:-}
 YIELD_UNIT=${ARENA_YIELD_UNIT:-}
 YIELD_PERCENT=${ARENA_YIELD_PERCENT:-5}
-# Stop the arena while less than this many MiB are available, on the machine (MemAvailable) or
-# below the parent slice's memory limit (MemoryHigh, else MemoryMax); 0 = never. It starts again
-# once YIELD_RESUME_MIB are available for 10 minutes.
-YIELD_MIN_AVAILABLE_MIB=${ARENA_YIELD_MIN_AVAILABLE_MIB:-0}
-YIELD_RESUME_MIB=${ARENA_YIELD_RESUME_MIB:-$((YIELD_MIN_AVAILABLE_MIB * 3))}
-# The slice of all arena units; a name with dashes nests it (test-arena.slice is in test.slice).
-SLICE=${ARENA_SLICE:-soulbot-arena.slice}
+SLICE=soulbot-arena.slice
 SELF=$BASE/arena.sh
 
 log() { echo "[arena] $*"; }
@@ -278,12 +271,13 @@ cmd_reset() {
     echo "$seed" > "$STATE/seed"
     date -u +%s > "$STATE/epoch"
     chown -R "$USER_NAME:" "$BASE/soulshale" "$BASE/vanilla" "$STATE"
-    [ -e "$STATE/stopped-for-memory" ] || start_arena
+    systemctl start soulbot-arena-soulshale soulbot-arena-vanilla
+    # shellcheck disable=SC2046
+    systemctl start $(units_of_bots) 2>/dev/null || true
     log "reset: seed $seed"
 }
 
 # Takes over a new Soulshale build from SOULSHALE_SOURCE (only one that runs `--version`).
-# While `yield` stopped the arena for lack of memory, only the binary is replaced.
 cmd_update() {
     [ -n "$SOULSHALE_SOURCE" ] && [ -x "$SOULSHALE_SOURCE" ] || return 0
     local dst=$BASE/soulshale/soulshale
@@ -299,7 +293,7 @@ cmd_update() {
     mv "$dst.new" "$dst"
     chown "$USER_NAME:" "$dst"
     log "Soulshale updated: $("$dst" --version | head -1)"
-    if [ -f "$STATE/seed" ] && [ ! -e "$STATE/stopped-for-memory" ]; then
+    if [ -f "$STATE/seed" ]; then
         systemctl restart soulbot-arena-soulshale
     fi
 }
@@ -396,47 +390,7 @@ cmd_status() {
     # shellcheck disable=SC2046
     echo "bots active: $(systemctl is-active $(units_of_bots) | grep -c '^active$') of $((BOTS * 2))"
     systemctl show -p FreezerState $SLICE
-    [ -e "$STATE/stopped-for-memory" ] && echo "stopped for lack of memory ($(available_mib) MiB available)"
     [ -f "$STATE/reports/day/latest.md" ] && head -40 "$STATE/reports/day/latest.md"
-}
-
-start_arena() {
-    systemctl start soulbot-arena-soulshale soulbot-arena-vanilla
-    # shellcheck disable=SC2046
-    systemctl start $(units_of_bots) 2>/dev/null || true
-}
-
-# MiB available to the arena: the machine's MemAvailable, or less if the parent slice's limit
-# is closer.
-available_mib() {
-    local avail cg parent limit cur
-    avail=$(awk '/^MemAvailable:/ {print int($2 / 1024)}' /proc/meminfo)
-    cg=$(systemctl show -p ControlGroup --value "$SLICE" 2>/dev/null)
-    parent=/sys/fs/cgroup${cg%/*}
-    if [ -n "${cg%/*}" ] && [ -r "$parent/memory.current" ]; then
-        limit=$(cat "$parent/memory.high")
-        [ "$limit" = max ] && limit=$(cat "$parent/memory.max")
-        if [ "$limit" != max ]; then
-            cur=$(cat "$parent/memory.current")
-            [ $(( (limit - cur) / 1048576 )) -lt "$avail" ] && avail=$(( (limit - cur) / 1048576 ))
-        fi
-    fi
-    echo "$avail"
-}
-
-# Stops (1) or starts (0) the whole arena for lack of memory; freezing would keep its memory.
-set_stopped() { # 1 | 0
-    if [ "$1" = 1 ]; then
-        touch "$STATE/stopped-for-memory"
-        set_frozen 0 2>/dev/null || true
-        # shellcheck disable=SC2046
-        systemctl stop $(units_of_bots) soulbot-arena-soulshale soulbot-arena-vanilla 2>/dev/null || true
-        echo "$(date -u +%FT%TZ) stop (memory: $(available_mib) MiB available)" >> "$STATE/yield.log"
-    else
-        rm -f "$STATE/stopped-for-memory"
-        start_arena
-        echo "$(date -u +%FT%TZ) start (memory: $(available_mib) MiB available)" >> "$STATE/yield.log"
-    fi
 }
 
 cpu_usec() { # unit -> its cgroup's CPU time in microseconds
@@ -449,36 +403,16 @@ set_frozen() { # 1 | 0
     local verb=thaw
     [ "$1" = 1 ] && verb=freeze
     systemctl "$verb" "$SLICE" 2>/dev/null ||
-        echo "$1" > "/sys/fs/cgroup$(systemctl show -p ControlGroup --value "$SLICE")/cgroup.freeze"
+        echo "$1" > "/sys/fs/cgroup/$SLICE/cgroup.freeze"
     echo "$(date -u +%FT%TZ) $verb" >> "$STATE/yield.log"
 }
 
 # Freezes the arena while the more important work runs, thaws it two minutes after it ended.
-# Stops it while memory is short, starts it again after 10 minutes with enough memory.
 cmd_yield() {
-    local frozen=0 last_busy=0 before now busy step=15 avail roomy_since=0
+    local frozen=0 last_busy=0 before now busy step=15
     before=$( [ -n "$YIELD_UNIT" ] && cpu_usec "$YIELD_UNIT" || echo 0)
     while true; do
         sleep $step
-        if [ "$YIELD_MIN_AVAILABLE_MIB" -gt 0 ]; then
-            avail=$(available_mib)
-            if [ -e "$STATE/stopped-for-memory" ]; then
-                if [ "$avail" -lt "$YIELD_RESUME_MIB" ]; then
-                    roomy_since=0
-                elif [ $roomy_since = 0 ]; then
-                    roomy_since=$(date +%s)
-                elif [ $(( $(date +%s) - roomy_since )) -ge 600 ]; then
-                    roomy_since=0
-                    set_stopped 0
-                fi
-                continue
-            elif [ "$avail" -lt "$YIELD_MIN_AVAILABLE_MIB" ]; then
-                set_stopped 1
-                continue
-            fi
-        elif [ -e "$STATE/stopped-for-memory" ]; then
-            set_stopped 0
-        fi
         busy=0
         [ -n "$YIELD_DIR" ] && [ -e "$YIELD_DIR" ] && busy=1
         # The real state: a thaw by hand must not leave the loop believing it froze.

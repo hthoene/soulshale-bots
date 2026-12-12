@@ -64,6 +64,10 @@ pub fn aquatic(mob: &str) -> bool {
 /// 5.6 blocks per second, by its `movement_speed` attribute, and does not teleport, climb
 /// or fly); from the others the bot keeps fighting even when hurt.
 pub fn can_outrun(mob: &str) -> bool {
+    // A guardian holds still while it charges its beam and lets go beyond its range.
+    if mob == "guardian" {
+        return true;
+    }
     !matches!(
         mob,
         "enderman" | "spider" | "cave_spider" | "wolf" | "bee" | "vex" | "phantom" | "ravager"

@@ -40,6 +40,10 @@ pub struct Entity {
     pub peek: u8,
     /// The entity a guardian aims its beam at (0: none).
     pub beam_target: i32,
+    /// An area effect cloud's radius, once the server sent it (0: unknown).
+    pub radius: f32,
+    /// An ender dragon's phase (`EnderDragonPhase` id), once the server sent it.
+    pub phase: Option<i32>,
 }
 
 impl Entity {

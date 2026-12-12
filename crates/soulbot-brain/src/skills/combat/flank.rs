@@ -71,6 +71,11 @@ pub fn priority(ctx: &Ctx<'_>, e: &Entity, current: i32) -> f64 {
     if e.id == current {
         score -= 1.5;
     }
+    // A guardian charging its beam at the bot holds still: it goes first (within three
+    // blocks its beam stops).
+    if e.beam_target != 0 && e.beam_target == ctx.world.player.entity_id {
+        score -= 6.0;
+    }
     score
 }
 

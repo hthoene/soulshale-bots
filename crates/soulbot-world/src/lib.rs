@@ -433,6 +433,8 @@ impl World {
                         profession: None,
                         peek: 0,
                         beam_target: 0,
+                        radius: 0.0,
+                        phase: None,
                     },
                 );
             }
@@ -532,6 +534,7 @@ impl World {
             villager,
             byte17,
             int17,
+            float8,
         } = event
         else {
             return;
@@ -575,12 +578,19 @@ impl World {
             if let Some(t) = int17 {
                 e.beam_target = *t;
             }
+            if let Some(r) = float8
+                && e.name() == "area_effect_cloud"
+            {
+                e.radius = *r;
+            }
             if let Some(v) = int16 {
                 // Index 16: a creeper's fuse, a slime's size.
                 if e.name() == "creeper" {
                     e.swell = *v;
                 } else if e.is_slime() {
                     e.size = *v;
+                } else if e.name() == "ender_dragon" {
+                    e.phase = Some(*v);
                 }
             }
         }

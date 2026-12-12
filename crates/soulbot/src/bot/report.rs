@@ -76,6 +76,7 @@ impl Bot {
             "tick": self.tick,
             "pos": self.body.pos.map(round),
             "in_water": self.body.in_water,
+            "air": self.brain.air(&self.world),
             "health": p.health,
             "food": p.food,
             "saturation": p.saturation,

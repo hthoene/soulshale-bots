@@ -171,6 +171,10 @@ pub fn armor_factor(armor: f64, toughness: f64, damage: f64) -> f64 {
 /// Whether the bot can get to the mob on foot: it stands or hovers just above ground and
 /// is not far above or below the bot.
 pub fn reachable(world: &World, me: [f64; 3], e: &Entity) -> bool {
+    // A water mob is swum to: reachable while nothing stands between.
+    if tactics::aquatic(e.name()) {
+        return crate::skills::line_clear(world, [me[0], me[1] + 1.62, me[2]], e.center());
+    }
     let feet = BlockPos::containing(e.pos[0], e.pos[1] + 0.1, e.pos[2]);
     let ground = (1..=3).any(|d| {
         world
