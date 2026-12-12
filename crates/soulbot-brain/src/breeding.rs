@@ -9,7 +9,7 @@ use crate::planner::{self, Next};
 use soulbot_net::BlockPos;
 use soulbot_path::Goal as PathGoal;
 
-use crate::skills::{Breed, GoTo, Wait};
+use crate::skills::{Breed, Explore, GoTo, Wait};
 use crate::{Ctx, Goal, Plan, Status};
 
 /// How far the bot counts animals.
@@ -20,6 +20,10 @@ const COUNT: f64 = 48.0;
 const BIRTH_TICKS: u64 = 600;
 /// Feeding attempts before the goal gives up.
 const TRIES: u32 = 3;
+/// How far the bot looks for a herd when none is around (all it has seen).
+const SEARCH: f64 = 96.0;
+/// Legs walked to find animals before the goal gives up.
+const SEARCH_LEGS: u32 = 4;
 
 #[derive(Debug)]
 pub struct BreedGoal {
@@ -33,6 +37,8 @@ pub struct BreedGoal {
     just_fed: bool,
     tries: u32,
     last_error: Option<String>,
+    /// Legs walked to find animals.
+    searched: u32,
 }
 
 impl BreedGoal {
@@ -51,6 +57,7 @@ impl BreedGoal {
             just_fed: false,
             tries: 0,
             last_error: None,
+            searched: 0,
         })
     }
 }
@@ -66,9 +73,9 @@ fn herd(ctx: &Ctx<'_>, kind: u16) -> usize {
 
 /// The kind to breed: one whose food is carried first (a player with wheat breeds the
 /// cows), then the one with the most animals around (ties: seeded); and where its herd is.
-fn choose_kind(ctx: &mut Ctx<'_>) -> Option<(u16, BlockPos)> {
+fn choose_kind(ctx: &mut Ctx<'_>, radius: f64) -> Option<(u16, BlockPos)> {
     let mut counts: Vec<(u16, usize, BlockPos)> = Vec::new();
-    for e in ctx.world.nearby_entities(HERD, |_| true) {
+    for e in ctx.world.nearby_entities(radius, |_| true) {
         match counts.iter_mut().find(|(k, _, _)| *k == e.kind) {
             Some(c) => c.1 += 1,
             None => counts.push((
@@ -106,12 +113,27 @@ impl Goal for BreedGoal {
     fn next(&mut self, ctx: &mut Ctx<'_>) -> Plan {
         let kind = match self.kind {
             Some(k) => k,
-            None => match choose_kind(ctx) {
+            // Around first, then as far as the bot has seen, then walking to find some.
+            None => match choose_kind(ctx, HERD).or_else(|| choose_kind(ctx, SEARCH)) {
                 Some((k, at)) => {
                     self.herd_at = Some(at);
                     *self.kind.insert(k)
                 }
-                None => return Plan::Failed("no two animals of a kind nearby".to_owned()),
+                None if self.searched < SEARCH_LEGS => {
+                    self.searched += 1;
+                    ctx.out.decide(format!(
+                        "breed: no two animals of a kind within {SEARCH:.0} blocks, looking \
+                         further (leg {} of {SEARCH_LEGS})",
+                        self.searched
+                    ));
+                    return Plan::Skill(Box::new(Explore::surface(48, 1)));
+                }
+                None => {
+                    return Plan::Failed(format!(
+                        "no two animals of a kind found ({} legs walked)",
+                        self.searched
+                    ));
+                }
             },
         };
         if self.herd_at.is_none() {
