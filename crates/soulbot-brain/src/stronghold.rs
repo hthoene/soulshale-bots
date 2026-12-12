@@ -40,6 +40,8 @@ const DIG_STEP: i32 = 24;
 const ROOM_PATH: i64 = 40;
 /// The walk into the portal room.
 const ROOM_WALK: &str = "the End portal room";
+/// Health below which the bot heals before a dive.
+const HEAL_FIRST: f32 = 14.0;
 /// Tries to pick up one dropped eye before it is left where it is (under water, in lava).
 const PICKUP_TRIES: u32 = 3;
 /// How close stronghold walls must be to count as reached while digging down.
@@ -279,6 +281,10 @@ impl Stronghold {
                     PathGoal::Column(x, z, 2.0),
                     "where the eye sank",
                 )));
+            }
+            if ctx.world.player.health < HEAL_FIRST {
+                // Hurt: healing up at the surface first (a dive costs air and some health).
+                return Plan::Wait;
             }
             ctx.out
                 .decide("stronghold: under the sea, a dry shaft through the sea floor".to_owned());
