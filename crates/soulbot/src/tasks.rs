@@ -292,13 +292,60 @@ impl Runner<'_> {
             .and_then(|v| v.get("count").and_then(Value::as_u64))
             .unwrap_or(0)
             > 0;
+        let has = |k: &str| totals.get(k).and_then(Value::as_u64).unwrap_or(0);
+        let portal = self
+            .call(
+                "scan",
+                json!({"block": "nether_portal", "radius": 48, "limit": 1}),
+            )
+            .await
+            .ok()
+            .and_then(|v| v.get("count").and_then(Value::as_u64))
+            .unwrap_or(0)
+            > 0;
         let s = Situation {
             night: (13_000..23_000).contains(&time),
             bed: totals.keys().any(|k| k.ends_with("_bed")),
             villager,
             armour_worn: u32::try_from(worn).unwrap_or(4),
+            herd: self.herd().await,
+            iron_pick: has("iron_pickaxe") > 0,
+            diamond_pick: has("diamond_pickaxe") + has("netherite_pickaxe") > 0,
+            obsidian: u32::try_from(has("obsidian")).unwrap_or(u32::MAX),
+            portal,
+            away: status
+                .get("dimension")
+                .and_then(Value::as_str)
+                .is_some_and(|d| !d.ends_with("overworld")),
         };
         (s, totals)
+    }
+
+    /// The most animals of one kind within sight that eat something (its `<animal>_food`
+    /// item tag), so they can be bred.
+    async fn herd(&self) -> u32 {
+        let near = self
+            .call(
+                "nearby",
+                json!({"type": "living", "radius": 24, "limit": 64}),
+            )
+            .await
+            .unwrap_or_default();
+        let mut counts: std::collections::BTreeMap<&str, u32> = std::collections::BTreeMap::new();
+        let tags = &self.fleet.shared.data.item_tags;
+        for e in near
+            .get("entities")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(kind) = e.get("type").and_then(Value::as_str)
+                && !tags.get(&format!("minecraft:{kind}_food")).is_empty()
+            {
+                *counts.entry(kind).or_default() += 1;
+            }
+        }
+        counts.values().copied().max().unwrap_or(0)
     }
 
     /// Picks and gives the next task.

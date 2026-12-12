@@ -13,8 +13,8 @@ use soulbot_path::Goal as PathGoal;
 
 use crate::planner::{self, Next};
 use crate::skills::{
-    Breed, ChestTransfer, Enchant, Explore, Farm, Fight, Fish, Follow, GoTo, MineBlock, Place,
-    Sleep, Trade, UsePortal, Wait, assess, fights_back, is_threat,
+    ChestTransfer, Enchant, Explore, Farm, Fight, Fish, Follow, GoTo, MineBlock, Place, Sleep,
+    Trade, UsePortal, Wait, assess, fights_back, is_threat,
 };
 use crate::{Ctx, Goal, Plan, Skill, Status};
 
@@ -113,9 +113,8 @@ impl Default for GoalRegistry {
                 }))
             },
         );
-        r.register("breed", "Breed two animals: {entity}.", |v| {
-            let kind = entity_param(v, "entity")?;
-            Ok(Box::new(Once::new("breed", Breed::new(kind))))
+        r.register("breed", "Breed two animals until a young one comes: {entity?} (default: the kind with the most animals around); gets their food first.", |v| {
+            Ok(Box::new(crate::breeding::BreedGoal::new(v)?))
         });
         r.register("fish", "Fish: {count}.", |v| {
             Ok(Box::new(Once::new("fish", Fish::new(count_param(v)))))
@@ -133,6 +132,7 @@ impl Default for GoalRegistry {
         r.register("portal", "Walk into the nearest portal.", |_| {
             Ok(Box::new(Once::new("portal", UsePortal::default())))
         });
+        crate::nether::register(&mut r);
         r.register(
             "unstuck",
             "Get out of a hole, pit or enclosed space (dig a staircase or pillar up, step away).",

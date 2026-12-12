@@ -49,7 +49,8 @@ A goal is what a bot works on until it is done. On the command line it has a sho
 | `farm` | `{"type":"farm","radius":16}` | Harvests ripe crops and replants them. |
 | `build` | `build:wall:cobblestone:4` | Builds a pillar, wall, floor or small hut. |
 | `trade` | `trade:emerald:2` | Finds a villager, opens its trades, pays and buys (skips sold-out offers). |
-| `breed` | `breed:cow` | Feeds two animals their breeding food. |
+| `breed` | `breed:cow` | Breeds two animals until a young one comes: the given kind, else one whose food is carried or the one with the most animals around; gets their food (the `<animal>_food` tag) first and walks back to the herd. |
+| `nether` | `nether` | A trip to the Nether: through a lit portal nearby, else gets flint and steel and ten obsidian (mines loose obsidian, or casts it with a diamond pickaxe and two buckets: lava into a hole, water over it), builds the frame (pillaring up in front of it for the top) and lights it; wears a golden piece over there when it carries one (piglins); `{task}` over there (`more` on an `obtain` counts from what is carried), then home through the same portal. |
 | `fish` | `fish:3` | Casts and reels in when the bobber dips. |
 | `enchant` | `enchant:iron_pickaxe` | Enchants at a table with lapis lazuli. |
 | `store` / `take` | `take:coal:8` | Puts items into or takes them from the nearest chest or barrel. |
@@ -372,7 +373,9 @@ a weapon (it heals faster than fists hurt) and most groups without gear.
 `soulbot tasks` lets one bot play on a normal world, one realistic survival task after the
 other: gather wood, make tools, mine stone, coal and iron, smelt charcoal, get food, build a
 hut, put on armour, travel, and at night fight a zombie or sleep in a carried bed (trading
-when a villager is near). The order is seeded by the bot's seed and weighted, a task fits the
+when a villager is near, breeding when two animals of a kind are, diamonds with an iron
+pickaxe, and with full armour and a portal, a diamond pickaxe or obsidian: Nether trips for a
+look around, netherrack or quartz; away from the Overworld only the way home). The order is seeded by the bot's seed and weighted, a task fits the
 time of day and what the bot carries (`obtain` tasks ask for more than it already has), and
 every task has a generous time budget. A task done within five seconds was already done and
 counts apart (`trivial`).
@@ -467,7 +470,7 @@ The skill system is built so these fit in as further skills and goals; they are 
 - Brewing stands (potions), using potions.
 - Taming (wolves, cats, parrots, horses), riding horses, boats and minecarts (vehicle movement).
 - Item frames, armor stands, signs and books.
-- Respawn anchors; building and lighting a Nether portal (using an existing one works).
+- Respawn anchors; casting a Nether portal frame directly from lava (without a diamond pickaxe).
 - Shulker boxes as portable storage, ender chests, hoppers.
 - Villager restock timing (sold-out offers are skipped, not waited for) and curing villagers.
 - Elytra, tridents, crossbows, riptide; swimming with depth strider and boats on ice.

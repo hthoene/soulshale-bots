@@ -524,23 +524,46 @@ impl Skill for Enchant {
     }
 }
 
-/// Walks into the nearest Nether or End portal and waits for the dimension change.
+/// Walks into the nearest Nether or End portal and waits for the dimension change. A
+/// portal does not take a player who stayed in it since arriving: after a while in it the
+/// bot steps out and in again, like a player does.
 #[derive(Debug, Default)]
 pub struct UsePortal {
     from: Option<String>,
     walk: Option<GoTo>,
     inside_since: Option<u64>,
+    out: Option<GoTo>,
+    steps_out: u32,
 }
+
+/// Ticks in a portal before the bot steps out and in again (Vanilla takes a player in
+/// survival after 80 ticks).
+const PORTAL_PATIENCE: u64 = 140;
 
 impl Skill for UsePortal {
     fn name(&self) -> String {
         "use portal".to_owned()
     }
 
+    fn cancel(&mut self, ctx: &mut Ctx<'_>) {
+        for w in [self.walk.as_mut(), self.out.as_mut()]
+            .into_iter()
+            .flatten()
+        {
+            w.cancel(ctx);
+        }
+    }
+
     fn tick(&mut self, ctx: &mut Ctx<'_>) -> Status {
         let from = self.from.get_or_insert_with(|| ctx.world.dimension.clone());
         if &ctx.world.dimension != from {
             return Status::Done;
+        }
+        if let Some(w) = self.out.as_mut() {
+            if w.tick(ctx) == Status::Running {
+                return Status::Running;
+            }
+            self.out = None;
         }
         let portal = |s: soulbot_data::BlockState| {
             matches!(
@@ -551,12 +574,18 @@ impl Skill for UsePortal {
         let feet = ctx.world.feet();
         if ctx.world.state(feet).is_some_and(portal) {
             let since = *self.inside_since.get_or_insert(ctx.tick);
-            return if ctx.tick > since + 300 {
-                Status::Failed("the portal did not take the bot".to_owned())
-            } else {
-                Status::Running
-            };
+            if ctx.tick > since + PORTAL_PATIENCE {
+                self.steps_out += 1;
+                if self.steps_out > 3 {
+                    return Status::Failed("the portal did not take the bot".to_owned());
+                }
+                self.inside_since = None;
+                self.walk = None;
+                self.out = Some(GoTo::new(PathGoal::Away(feet, 2.5), "out of the portal"));
+            }
+            return Status::Running;
         }
+        self.inside_since = None;
         if self.walk.is_none() {
             let found = ctx.world.find_blocks(feet, 48, 1, portal);
             let Some(&p) = found.first() else {
@@ -564,11 +593,14 @@ impl Skill for UsePortal {
             };
             self.walk = Some(GoTo::new(PathGoal::Block(p), "portal"));
         }
-        if let Some(w) = self.walk.as_mut()
-            && let Status::Failed(e) = w.tick(ctx)
-        {
-            return Status::Failed(e);
+        match self.walk.as_mut().map(|w| w.tick(ctx)) {
+            Some(Status::Failed(e)) => Status::Failed(e),
+            // Arrived next to it (pushed, or the block changed): walk in again.
+            Some(Status::Done) => {
+                self.walk = None;
+                Status::Running
+            }
+            _ => Status::Running,
         }
-        Status::Running
     }
 }

@@ -71,7 +71,7 @@ wandering and strip mining), `Retreat`, `Dig`, `MineBlock`,
 `CollectDrops`, `Place`, `PlaceNearby`, `Craft` (2×2 and 3×3 grids), `Smelt` (furnace, blast
 furnace, smoker, campfire recipes; fuel by burn time), `ChestTransfer`, `Eat`, `Fight` (see the
 README's *Combat*; the decisions that need only numbers are in `skills/combat/tactics.rs`), `Sleep`, `Respawn`, `Wait`, `Approach`, `Trade`, `Farm`,
-`Breed`, `Fish`, `Enchant`, `UsePortal`.
+`Breed`, `Fish`, `Enchant`, `UsePortal`, `FillBucket`, `PourBucket`, portal `Light`.
 
 ### Goals
 
