@@ -56,7 +56,7 @@ pub enum DigAction {
     DropAll = 4,
     DropOne = 5,
     ReleaseUseItem = 6,
-    SwapOffhand = 7,
+    SwapOffhand = 8,
 }
 
 /// `ServerboundPlayerCommandPacket.Action`.

@@ -39,6 +39,12 @@ pub enum When {
     /// Ready for the Nether: a lit portal nearby, or a diamond pickaxe or ten obsidian to
     /// make one, and iron armour on.
     NetherReady,
+    /// Night, iron armour on, blaze rods or powder carried and few ender pearls: endermen
+    /// for pearls.
+    NightPearls,
+    /// Eyes of ender carried or makeable (blaze rods or powder and ender pearls) for at least
+    /// two throws.
+    EyesReady,
     /// Away from the Overworld (only the way home is given then).
     Away,
 }
@@ -59,6 +65,18 @@ pub struct Situation {
     pub portal: bool,
     /// Not in the Overworld.
     pub away: bool,
+    pub blaze_rods: u32,
+    pub blaze_powder: u32,
+    pub ender_pearls: u32,
+    pub eyes: u32,
+}
+
+impl Situation {
+    /// Eyes of ender carried plus those the carried rods, powder and pearls make.
+    pub fn eyes_makeable(&self) -> u32 {
+        let powder = self.blaze_powder + 2 * self.blaze_rods;
+        self.eyes + self.ender_pearls.min(powder)
+    }
 }
 
 impl When {
@@ -76,6 +94,13 @@ impl When {
             Self::NetherReady => {
                 s.armour_worn >= 4 && (s.portal || s.diamond_pick || s.obsidian >= 10)
             }
+            Self::NightPearls => {
+                s.night
+                    && s.armour_worn >= 4
+                    && s.blaze_rods + s.blaze_powder > 0
+                    && s.ender_pearls + s.eyes < 4
+            }
+            Self::EyesReady => s.eyes_makeable() >= 2,
             Self::Always | Self::Away => true,
         }
     }
@@ -207,6 +232,41 @@ pub const TASKS: &[Task] = &[
         budget: 60 * MINUTE,
         weight: 2,
         when: When::NetherReady,
+    },
+    Task {
+        id: "nether-fortress",
+        goal: || json!({"type": "nether", "bring": {"bow": 1, "arrow": 24}, "task": {"type": "fortress", "item": "blaze_rod", "more": 2}}),
+        budget: 90 * MINUTE,
+        weight: 2,
+        when: When::NetherReady,
+    },
+    Task {
+        id: "nether-wart",
+        goal: || json!({"type": "nether", "task": {"type": "fortress", "item": "nether_wart", "more": 3}}),
+        budget: 90 * MINUTE,
+        weight: 1,
+        when: When::NetherReady,
+    },
+    Task {
+        id: "nether-barter",
+        goal: || json!({"type": "nether", "task": {"type": "barter", "count": 2}}),
+        budget: 60 * MINUTE,
+        weight: 2,
+        when: When::NetherReady,
+    },
+    Task {
+        id: "pearls",
+        goal: || json!({"type": "obtain", "item": "ender_pearl", "more": 1}),
+        budget: 8 * MINUTE,
+        weight: 3,
+        when: When::NightPearls,
+    },
+    Task {
+        id: "stronghold",
+        goal: || json!({"type": "stronghold", "eyes": 3}),
+        budget: 120 * MINUTE,
+        weight: 3,
+        when: When::EyesReady,
     },
     Task {
         id: "home",

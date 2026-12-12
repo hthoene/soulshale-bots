@@ -3,6 +3,8 @@
 //! (piglins leave a player in gold alone), through the portal, a task over there (any goal,
 //! e.g. netherrack or quartz), back to the portal it came through and home again.
 
+mod barter;
+mod fortress;
 mod obsidian;
 mod portal;
 
@@ -15,6 +17,8 @@ use soulbot_world::World;
 use crate::planner::{self, Next};
 use crate::skills::{Explore, GoTo, Place, UsePortal, Wait};
 use crate::{Ctx, Goal, GoalRegistry, Plan, Status};
+pub use barter::{Barter, BarterGoal, angers_piglins};
+pub use fortress::Fortress;
 pub use portal::{Frame, Light};
 
 /// How far the bot looks for a lit portal.
@@ -23,6 +27,10 @@ const PORTAL_SIGHT: i32 = 48;
 const LOOK_AROUND: u32 = 200;
 /// Health below which the bot breaks off its task over there and goes home.
 const LOW_HEALTH: f32 = 8.0;
+/// Ticks the bot spends getting what the task wants from home before it goes without.
+const BRING_TICKS: u64 = 12_000;
+/// Blocks per leg on a long way back to the portal.
+const HOME_LEG: f64 = 48.0;
 /// Failed steps of one kind before the trip gives up.
 const STUBBORN: u32 = 4;
 
@@ -61,6 +69,10 @@ pub struct NetherTrip {
     /// The running skill came from the task.
     inner_step: bool,
     looked_around: bool,
+    /// Items the task wants from home (a bow and arrows against blazes), with counts.
+    bring: Vec<(u16, u32)>,
+    /// When the bot started to get them; after [`BRING_TICKS`] it goes without.
+    bring_since: Option<u64>,
 }
 
 pub fn is_nether(world: &World) -> bool {
@@ -88,9 +100,11 @@ fn portal_near(world: &World, radius: i32) -> Option<BlockPos> {
 pub fn register(r: &mut GoalRegistry) {
     r.register(
         "nether",
-        "A trip to the Nether: through a lit portal nearby (else get obsidian and flint and steel, build and light one), {task?: goal spec} over there (`more` on an obtain counts from what is carried), back home through the same portal. Without a task: a look around.",
+        "A trip to the Nether: {bring?: {item: count}} got first at home (for a while), through a lit portal nearby (else get obsidian and flint and steel, build and light one), {task?: goal spec} over there (`more` on an obtain counts from what is carried), back home through the same portal. Without a task: a look around.",
         |v| Ok(Box::new(NetherTrip::new(v)?)),
     );
+    fortress::register(r);
+    barter::register(r);
 }
 
 fn step(next: Next) -> Plan {
@@ -104,6 +118,15 @@ fn step(next: Next) -> Plan {
 impl NetherTrip {
     pub fn new(v: &Value) -> Result<Self, String> {
         let task = v.get("task").filter(|t| !t.is_null()).cloned();
+        let mut bring = Vec::new();
+        if let Some(m) = v.get("bring").and_then(Value::as_object) {
+            for (name, n) in m {
+                let item =
+                    soulbot_data::item(name).ok_or_else(|| format!("unknown item {name}"))?;
+                let n = n.as_u64().and_then(|n| u32::try_from(n).ok()).unwrap_or(1);
+                bring.push((item, n));
+            }
+        }
         if let Some(t) = &task {
             // Checked now, made when the bot is over there.
             GoalRegistry::default().create(t)?;
@@ -124,6 +147,8 @@ impl NetherTrip {
             banned: Vec::new(),
             inner_step: false,
             looked_around: false,
+            bring,
+            bring_since: None,
         })
     }
 
@@ -181,6 +206,38 @@ impl NetherTrip {
             return gold;
         }
         self.build(ctx)
+    }
+
+    /// What the task wants from home first (exploring for it only for a while).
+    fn bring_first(&mut self, ctx: &mut Ctx<'_>) -> Option<Plan> {
+        let since = *self.bring_since.get_or_insert(ctx.tick);
+        let missing: Vec<(u16, u32)> = self
+            .bring
+            .iter()
+            .filter(|&&(i, n)| ctx.world.inventory.count(i) < n)
+            .copied()
+            .collect();
+        if missing.is_empty() {
+            return None;
+        }
+        if ctx.tick > since + BRING_TICKS {
+            ctx.out.decide(format!(
+                "nether: going without {}",
+                missing
+                    .iter()
+                    .map(|&(i, n)| format!("{n} {}", soulbot_data::item_name(i)))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+            self.bring.clear();
+            return None;
+        }
+        missing
+            .into_iter()
+            .find_map(|(item, n)| match planner::next_step(ctx, item, n) {
+                Next::Do(s) => Some(Plan::Skill(s)),
+                Next::Have | Next::Impossible(_) => None,
+            })
     }
 
     fn frame_cells(&self) -> Vec<BlockPos> {
@@ -296,6 +353,8 @@ impl NetherTrip {
                 self.phase = Phase::Return;
                 Plan::Wait
             }
+            // No gold mined where a piglin sees it, whatever the task.
+            Plan::Skill(s) if angers_piglins(ctx, s.as_ref()) => Plan::Wait,
             Plan::Skill(s) => {
                 self.inner_step = true;
                 Plan::Skill(s)
@@ -317,6 +376,20 @@ impl NetherTrip {
             && exit.dist_sq(feet) > 9
             && self.fails < STUBBORN
         {
+            let (dx, dz) = (f64::from(exit.x - feet.x), f64::from(exit.z - feet.z));
+            let dist = dx.hypot(dz);
+            if dist > HOME_LEG * 1.5 {
+                // Far out (a fortress search): back in legs within the loaded chunks.
+                let at = BlockPos::new(
+                    feet.x + soulbot_net::floor_i32(dx / dist * HOME_LEG),
+                    feet.y,
+                    feet.z + soulbot_net::floor_i32(dz / dist * HOME_LEG),
+                );
+                return Plan::Skill(Box::new(GoTo::new(
+                    PathGoal::Near(at, 8.0),
+                    "towards the portal home",
+                )));
+            }
             return Plan::Skill(Box::new(GoTo::new(
                 PathGoal::Near(exit, 1.5),
                 "the portal home",
@@ -372,6 +445,11 @@ impl Goal for NetherTrip {
         }
         match self.phase {
             Phase::Prepare => {
+                if is_overworld(ctx.world)
+                    && let Some(plan) = self.bring_first(ctx)
+                {
+                    return plan;
+                }
                 if let Some(p) = portal_near(ctx.world, PORTAL_SIGHT) {
                     ctx.out
                         .decide(format!("nether: a lit portal at {p}, going through"));
@@ -458,6 +536,7 @@ impl Goal for NetherTrip {
         .into_iter()
         .filter_map(soulbot_data::item)
         .collect();
+        k.extend(self.bring.iter().map(|&(i, _)| i));
         if let Some(g) = &self.inner {
             k.extend(g.keeps(data));
         }

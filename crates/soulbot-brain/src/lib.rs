@@ -23,6 +23,7 @@ pub mod nether;
 pub mod planner;
 pub mod reflex;
 pub mod skills;
+pub mod stronghold;
 pub mod util;
 pub mod value;
 pub mod wear;
