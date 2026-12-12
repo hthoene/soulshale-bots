@@ -1,0 +1,13 @@
+name = "village_farm"
+description = "A farm: harvest and replant a village's crop fields, breed its animals."
+structure = "#minecraft:village"
+offset = [12, 12]
+y = 70
+radius = 20
+bots = 2
+time = 2000
+weather = "clear"
+difficulty = "easy"
+duration = 4800
+items = ["wooden_hoe", "bread 4"]
+goals = [{ type = "farm", radius = 24 }, { type = "breed" }]

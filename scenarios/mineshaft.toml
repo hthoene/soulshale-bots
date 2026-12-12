@@ -1,0 +1,11 @@
+name = "mineshaft"
+description = "Mineshaft: rails, planks and cobwebs; cave spiders from a spawner poison."
+structure = "minecraft:mineshaft"
+y = 20
+radius = 20
+bots = 2
+difficulty = "normal"
+duration = 6000
+items = ["iron_sword", "iron_pickaxe", "torch 32", "bread 16", "cobblestone 32"]
+armour = ["iron_helmet", "iron_chestplate", "iron_leggings", "iron_boots"]
+goals = ["kill:cave_spider:2", "mine:rail:6"]

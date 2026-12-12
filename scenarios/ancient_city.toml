@@ -1,0 +1,12 @@
+name = "ancient_city"
+description = "Deep dark: mine sculk and loot the city's chests between sensors and shriekers; a careless step calls the warden."
+structure = "minecraft:ancient_city"
+y = -44
+radius = 16
+bots = 2
+time = 18000
+difficulty = "normal"
+duration = 6000
+items = ["iron_sword", "iron_pickaxe", "torch 32", "bread 16", "cobblestone 32"]
+armour = ["iron_helmet", "iron_chestplate", "iron_leggings", "iron_boots"]
+goals = ["mine:sculk:6", "take:echo_shard:1"]

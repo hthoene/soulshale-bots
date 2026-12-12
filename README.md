@@ -432,6 +432,21 @@ into sessions of bounded length (each with its own copy of the world). `scripts/
 file) to a replay queue as source `bots`; that queue compares them after all sessions of real
 players and keeps them only for a few days.
 
+### Scenarios
+
+`soulbot scenario scenarios/raid.toml ...` puts bots into a situation and lets them play it
+while a Soulshale server with `debug.session-recording` records the session. A scenario file
+names the place (`structure`, found with `/locate structure`, or `at`), the `dimension`, the
+bots' `items` and `armour`, `time`, `weather`, `difficulty`, the `goals` (bot `i` gets
+`goals[i % n]`), `commands` the first bot runs at the start (game commands, replayed as well)
+and the `duration` in ticks. In a setup session the bots respawn fresh, go there in spectator
+mode, find a dry place to stand and get their items; then they leave and join again, so the
+play session starts with them in place and is marked `scenario:<name>`. Only that session is
+handed to the replay (`submit-recording.sh` passes the marks along); session recording covers
+the Overworld, so scenarios in the Nether or the End are played and reported but not
+replayed. The bots need operator rights (level 2). `scripts/arena/scenarios.sh` runs such a
+server next to the arena and plays the catalogue on a timer.
+
 ## Inventory and food
 
 One keep ranking, read from Vanilla's data, decides what a bot gives up first: the goal's items,

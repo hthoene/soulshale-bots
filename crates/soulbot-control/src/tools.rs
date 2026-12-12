@@ -258,6 +258,17 @@ fn perception_tools() -> Vec<Tool> {
             &["bot", "block"],
         ),
         tool(
+            "stand",
+            "The nearest dry place to stand around a point in the loaded chunks (solid floor that is no hazard, free feet and head), within radius sideways and twice that up and down: {pos}, or pos null and the loaded blocks searched.",
+            json!({
+                "bot": bot(),
+                "x": num(), "y": num(), "z": num(),
+                "radius": {"type": "integer", "description": "Default 8, at most 24"},
+                "water": {"type": "boolean", "description": "Also places under water"}
+            }),
+            &["bot", "x", "y", "z"],
+        ),
+        tool(
             "line_of_sight",
             "Whether the bot sees a point or an entity (no collision shape between the eyes): clear, distance, the blocking block.",
             with(entity_props(), json!({"x": num(), "y": num(), "z": num()})),

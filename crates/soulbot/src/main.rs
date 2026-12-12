@@ -234,6 +234,27 @@ enum Cmd {
         #[arg(long)]
         out: Option<PathBuf>,
     },
+    /// Scenarios: bots put into a situation (a structure, a dimension, gear, time, weather)
+    /// play their goals while the server records the session for the Vanilla replay; one
+    /// JSON line per scenario. The bots need operator rights. Files: `scenarios/*.toml`.
+    Scenario {
+        #[command(flatten)]
+        server: ServerArgs,
+        /// Scenario files, run one after the other.
+        #[arg(required = true)]
+        files: Vec<PathBuf>,
+        /// Bot names: `<prefix>1`, `<prefix>2`, …
+        #[arg(long, default_value = "Scenario")]
+        prefix: String,
+        /// Seed of the bots (default: from the time, so runs differ).
+        #[arg(long)]
+        seed: Option<u64>,
+        /// Append the result lines to this file.
+        #[arg(long)]
+        out: Option<PathBuf>,
+        #[arg(long)]
+        http: Option<SocketAddr>,
+    },
     /// List the goal types.
     Goals,
 }
@@ -417,6 +438,7 @@ async fn run(cmd: Cmd) -> Result<(), String> {
             Ok(())
         }
         cmd @ Cmd::Tasks { .. } => run_tasks(cmd).await,
+        cmd @ Cmd::Scenario { .. } => run_scenarios(cmd).await,
         Cmd::TasksReport { dirs, hours, out } => tasks_report(&dirs, hours, out.as_deref()),
         Cmd::Goals => {
             for (name, help) in soulbot_brain::GoalRegistry::default().list() {
@@ -425,6 +447,34 @@ async fn run(cmd: Cmd) -> Result<(), String> {
             Ok(())
         }
     }
+}
+
+async fn run_scenarios(cmd: Cmd) -> Result<(), String> {
+    let Cmd::Scenario {
+        server,
+        files,
+        prefix,
+        seed,
+        out,
+        http,
+    } = cmd
+    else {
+        return Ok(());
+    };
+    let fleet = fleet(&server)?;
+    listen(&fleet, None, http);
+    let seed = seed.unwrap_or_else(|| {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs())
+    });
+    let spec = soulbot::scenario::ScenarioSpec {
+        files,
+        prefix,
+        seed,
+        out,
+    };
+    soulbot::scenario::run(&fleet, &spec).await
 }
 
 async fn run_tasks(cmd: Cmd) -> Result<(), String> {

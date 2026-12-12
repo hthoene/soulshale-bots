@@ -1,0 +1,12 @@
+name = "bastion"
+description = "Bastion remnant: barter gold with piglins in golden armour; brutes and hoglins nearby."
+dimension = "the_nether"
+structure = "minecraft:bastion_remnant"
+y = 70
+radius = 20
+bots = 2
+difficulty = "normal"
+duration = 6000
+items = ["gold_ingot 16", "iron_sword", "bread 16", "cobblestone 32"]
+armour = ["golden_helmet", "iron_chestplate", "iron_leggings", "iron_boots"]
+goals = [{ type = "barter", count = 6 }, { type = "barter", count = 4 }]

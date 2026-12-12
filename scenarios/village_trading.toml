@@ -1,0 +1,12 @@
+name = "village_trading"
+description = "Village trading: buy from the villagers with emeralds (trade screens, restocks, prices)."
+structure = "#minecraft:village"
+y = 70
+radius = 16
+bots = 2
+time = 1000
+weather = "clear"
+difficulty = "easy"
+duration = 4800
+items = ["emerald 32", "cooked_beef 4"]
+goals = ["trade:bread:4", "trade:bread:2"]

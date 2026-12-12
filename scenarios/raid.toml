@@ -1,0 +1,14 @@
+name = "raid"
+description = "A raid: the first bot has Bad Omen in a village, the raid comes in waves, the bots fight pillagers and vindicators."
+structure = "#minecraft:village"
+y = 70
+radius = 16
+bots = 3
+time = 6000
+weather = "clear"
+difficulty = "normal"
+duration = 9600
+items = ["iron_sword", "shield", "bread 16", "cobblestone 32"]
+armour = ["iron_helmet", "iron_chestplate", "iron_leggings", "iron_boots"]
+goals = ["kill:pillager:3", "kill:vindicator:2", "kill:pillager:2"]
+commands = ["effect give @s minecraft:bad_omen 6000 0"]

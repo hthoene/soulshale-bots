@@ -104,12 +104,13 @@ impl Default for GoalRegistry {
         );
         r.register(
             "trade",
-            "Buy items from the nearest villager: {item, count}.",
+            "Buy items from villagers: {item, count}; asks one villager after the other (nearest first) until one sells it.",
             |v| {
                 Ok(Box::new(TradeGoal {
                     item: item_param(v, "item")?,
                     count: count_param(v),
                     tried: 0,
+                    asked: Vec::new(),
                 }))
             },
         );
@@ -134,6 +135,7 @@ impl Default for GoalRegistry {
         });
         crate::nether::register(&mut r);
         crate::stronghold::register(&mut r);
+        crate::end_portal::register(&mut r);
         r.register(
             "unstuck",
             "Get out of a hole, pit or enclosed space (dig a staircase or pillar up, step away).",
@@ -147,29 +149,7 @@ impl Default for GoalRegistry {
         r.register("sleep", "Sleep in a bed until morning.", |_| {
             Ok(Box::new(Once::new("sleep", Sleep::default())))
         });
-        r.register("store", "Put items into the nearest chest: {item?}.", |v| {
-            Ok(Box::new(ChestGoal {
-                item: v
-                    .get("item")
-                    .and_then(Value::as_str)
-                    .and_then(soulbot_data::item),
-                count: 0,
-                deposit: true,
-                done: false,
-            }))
-        });
-        r.register(
-            "take",
-            "Take items from the nearest chest: {item, count}.",
-            |v| {
-                Ok(Box::new(ChestGoal {
-                    item: Some(item_param(v, "item")?),
-                    count: count_param(v),
-                    deposit: false,
-                    done: false,
-                }))
-            },
-        );
+        register_chests(&mut r);
         r.register("chat", "Obey chat: '<name|bots> follow me|come here|stop|continue|get <item> [n]|craft <item> [n]|give me <item|all> [n]|mine <block> [n]|goto x y z|help'. {goal?}: worked on while no command runs; {end?: true}: done or failed with that goal.", |v| {
             Ok(Box::new(crate::chat::ChatControl::new(v)?))
         });
@@ -206,6 +186,37 @@ impl GoalRegistry {
             .ok_or_else(|| format!("unknown goal type {kind}"))?;
         f(spec)
     }
+}
+
+/// Registers the goal types `store` and `take`.
+fn register_chests(r: &mut GoalRegistry) {
+    r.register("store", "Put items into the nearest chest: {item?}.", |v| {
+        Ok(Box::new(ChestGoal {
+            item: v
+                .get("item")
+                .and_then(Value::as_str)
+                .and_then(soulbot_data::item),
+            count: 0,
+            deposit: true,
+            done: false,
+            visited: Vec::new(),
+            start: None,
+        }))
+    });
+    r.register(
+            "take",
+            "Take items from chests: {item, count}; looks into one chest after the other (nearest first) until it has them.",
+            |v| {
+                Ok(Box::new(ChestGoal {
+                    item: Some(item_param(v, "item")?),
+                    count: count_param(v),
+                    deposit: false,
+                    done: false,
+                    visited: Vec::new(),
+                    start: None,
+                }))
+            },
+        );
 }
 
 /// Parses the short form `type:arg:arg` (`obtain:iron_ingot:2`, `goto:10,64,-5`,
@@ -650,12 +661,17 @@ fn progress_u32(v: &Value, key: &str) -> u32 {
         .unwrap_or(0)
 }
 
-/// Kill `count` entities of a type.
+/// Kill `count` entities of a type. A kill counts only when the bot saw the target die
+/// (its health at 0): a mob that ran, flew or teleported out of sight is no kill.
 #[derive(Debug)]
 pub struct Kill {
     kind: u16,
     count: u32,
     killed: u32,
+    /// The target of the last fight, once that fight ended as done.
+    fought: Option<i32>,
+    /// The target of the running fight.
+    target: Option<i32>,
 }
 
 impl Kill {
@@ -664,6 +680,8 @@ impl Kill {
             kind,
             count,
             killed: 0,
+            fought: None,
+            target: None,
         }
     }
 }
@@ -683,6 +701,16 @@ impl Goal for Kill {
     }
 
     fn next(&mut self, ctx: &mut Ctx<'_>) -> Plan {
+        // A dead mob stays in the world for its death animation; one that is gone left.
+        if let Some(id) = self.fought.take()
+            && ctx
+                .world
+                .entities
+                .get(&id)
+                .is_some_and(|e| e.health.is_some_and(|h| h <= 0.0))
+        {
+            self.killed += 1;
+        }
         if self.killed >= self.count {
             return Plan::Done;
         }
@@ -708,14 +736,18 @@ impl Goal for Kill {
                     ctx.world.player.health
                 ))
             }
-            Some(e) => Plan::Skill(Box::new(Fight::new(e.id))),
+            Some(e) => {
+                self.target = Some(e.id);
+                Plan::Skill(Box::new(Fight::new(e.id)))
+            }
             None => Plan::Skill(Box::new(Explore::surface(48, 1))),
         }
     }
 
     fn finished(&mut self, skill: &str, status: &Status) {
+        let target = self.target.take();
         if skill.starts_with("fight") && *status == Status::Done {
-            self.killed += 1;
+            self.fought = target;
         }
     }
 
@@ -873,8 +905,16 @@ impl Goal for Build {
 struct TradeGoal {
     item: u16,
     count: u32,
+    /// Walks to find more villagers.
     tried: u32,
+    /// Villagers asked already (their trades did not do).
+    asked: Vec<i32>,
 }
+
+/// Villagers a trade goal asks before it gives up.
+const TRADE_ASK: usize = 12;
+/// Walks to find more villagers before a trade goal gives up.
+const TRADE_WALKS: u32 = 3;
 
 impl Goal for TradeGoal {
     fn expects_progress(&self) -> bool {
@@ -893,20 +933,27 @@ impl Goal for TradeGoal {
         if ctx.world.inventory.count(self.item) >= self.count {
             return Plan::Done;
         }
-        if self.tried >= 3 {
-            return Plan::Failed("no villager sells it".to_owned());
+        if self.asked.len() >= TRADE_ASK || self.tried >= TRADE_WALKS {
+            return Plan::Failed(format!(
+                "none of the {} villagers asked sells it",
+                self.asked.len()
+            ));
         }
-        self.tried += 1;
+        let asked = &self.asked;
         let v = ctx
             .world
             .nearby_entities(48.0, |e| {
-                matches!(e.name(), "villager" | "wandering_trader")
+                matches!(e.name(), "villager" | "wandering_trader") && !asked.contains(&e.id)
             })
             .first()
             .map(|e| e.id);
-        match v {
-            Some(id) => Plan::Skill(Box::new(Trade::new(id, self.item, self.count))),
-            None => Plan::Skill(Box::new(Explore::surface(48, 1))),
+        let have = ctx.world.inventory.count(self.item);
+        if let Some(id) = v {
+            self.asked.push(id);
+            Plan::Skill(Box::new(Trade::new(id, self.item, self.count - have)))
+        } else {
+            self.tried += 1;
+            Plan::Skill(Box::new(Explore::surface(48, 1)))
         }
     }
 }
@@ -918,7 +965,14 @@ struct ChestGoal {
     count: u32,
     deposit: bool,
     done: bool,
+    /// Containers looked into (taking).
+    visited: Vec<BlockPos>,
+    /// The item carried when taking started.
+    start: Option<u32>,
 }
+
+/// Containers a take goal looks into before it gives up.
+const TAKE_CHESTS: usize = 10;
 
 impl Goal for ChestGoal {
     fn name(&self) -> String {
@@ -933,18 +987,41 @@ impl Goal for ChestGoal {
         if self.done {
             return Plan::Done;
         }
+        if !self.deposit {
+            let item = self.item.unwrap_or(0);
+            let have = ctx.world.inventory.count(item);
+            let start = *self.start.get_or_insert(have);
+            if have >= start + self.count {
+                return Plan::Done;
+            }
+            if self.visited.len() >= TAKE_CHESTS {
+                return Plan::Failed(format!(
+                    "not enough in the {} containers looked into",
+                    self.visited.len()
+                ));
+            }
+        }
         let chests: Vec<u16> = ["chest", "trapped_chest", "barrel"]
             .iter()
             .filter_map(|n| soulbot_data::block(n))
             .collect();
+        let visited = &self.visited;
         let Some(&pos) = ctx
             .world
-            .find_blocks(ctx.world.feet(), 32, 1, |s| chests.contains(&s.block().0))
-            .first()
+            .find_blocks(ctx.world.feet(), 32, TAKE_CHESTS + 1, |s| {
+                chests.contains(&s.block().0)
+            })
+            .iter()
+            .find(|p| !visited.contains(p))
         else {
-            return Plan::Failed("no chest nearby".to_owned());
+            return Plan::Failed(if self.visited.is_empty() {
+                "no chest nearby".to_owned()
+            } else {
+                format!("not enough in the {} containers nearby", self.visited.len())
+            });
         };
-        self.done = true;
+        self.visited.push(pos);
+        self.done = self.deposit;
         Plan::Skill(if self.deposit {
             Box::new(ChestTransfer::deposit(pos, self.item))
         } else {

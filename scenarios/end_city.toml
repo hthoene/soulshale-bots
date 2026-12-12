@@ -1,0 +1,12 @@
+name = "end_city"
+description = "End city: shulkers on the towers (levitation), the ship with the elytra."
+dimension = "the_end"
+structure = "minecraft:end_city"
+y = 70
+radius = 20
+bots = 2
+difficulty = "normal"
+duration = 6000
+items = ["iron_sword", "iron_pickaxe", "bread 16", "cobblestone 64"]
+armour = ["iron_helmet", "iron_chestplate", "iron_leggings", "iron_boots"]
+goals = ["kill:shulker:2", "kill:shulker:1"]
