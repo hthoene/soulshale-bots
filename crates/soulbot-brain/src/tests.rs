@@ -713,6 +713,9 @@ impl crate::Goal for Spin {
 #[test]
 fn a_goal_without_progress_tries_another_place_then_gives_up() {
     let mut w = air_world(&ground(64));
+    // A food reserve carried (no reserve run in between).
+    w.inventory
+        .set(slot::HOTBAR, ItemStack::new(item("cooked_beef"), 4));
     let body = body_at(&mut w, [0.5, 65.0, 0.5]);
     let mut brain = crate::Brain::new(Box::new(Spin));
     let mut moved_at = None;
@@ -797,4 +800,239 @@ fn a_swim_dips_under_without_restarting_but_surfaces_before_the_air_runs_out() {
     let t = surfaced.expect("surfaces in time");
     let used = soulbot_world::MAX_AIR - crate::LOW_AIR;
     assert!((u64::try_from(used).unwrap()..=212).contains(&t), "{t}");
+}
+
+// Night, food reserve and a full inventory: what players do before it goes wrong.
+
+#[test]
+fn nightfall_without_armour_stops_the_outdoor_work_for_a_shelter() {
+    let mut w = air_world(&zone(
+        BlockPos::new(-8, 58, -8),
+        BlockPos::new(7, 64, 7),
+        "dirt",
+    ));
+    w.player.food = 20;
+    w.inventory
+        .set(slot::HOTBAR, ItemStack::new(item("cooked_beef"), 8));
+    w.day_time = 12_100;
+    let body = body_at(&mut w, [0.5, 65.0, 0.5]);
+    let goal = || {
+        GoalRegistry::default()
+            .create(&parse_spec("obtain:oak_log:4").unwrap())
+            .unwrap()
+    };
+    let mut brain = crate::Brain::new(goal());
+    let out = brain_tick(&mut brain, &w, &body, 1);
+    assert!(
+        brain.goal_name().contains("first: shelter for the night"),
+        "{} {:?}",
+        brain.goal_name(),
+        out.decisions
+    );
+    // The shelter digs in where the bot stands (dirt below).
+    assert!(
+        out.decisions.iter().any(|d| d.contains("start shelter")),
+        "{:?}",
+        out.decisions
+    );
+    brain_tick(&mut brain, &w, &body, 2);
+    assert!(
+        brain.activity().starts_with("shelter"),
+        "{}",
+        brain.activity()
+    );
+
+    // Armoured, it works on through the night.
+    let armour = [(1, "iron_chestplate"), (2, "iron_leggings")];
+    for (i, a) in armour {
+        w.inventory.set(slot::ARMOR + i, ItemStack::new(item(a), 1));
+    }
+    let mut brain = crate::Brain::new(goal());
+    brain_tick(&mut brain, &w, &body, 1);
+    assert!(
+        !brain.goal_name().contains("night"),
+        "{}",
+        brain.goal_name()
+    );
+    for (i, _) in armour {
+        w.inventory.set(slot::ARMOR + i, ItemStack::EMPTY);
+    }
+
+    // Under a roof (a cave, a mine) the work goes on too.
+    let stone = soulbot_data::BlockId(soulbot_data::block("stone").unwrap())
+        .default_state()
+        .0;
+    let air = soulbot_data::BlockId(soulbot_data::block("air").unwrap())
+        .default_state()
+        .0;
+    let roof = zone(BlockPos::new(-2, 70, -2), BlockPos::new(2, 70, 2), "stone");
+    for (p, _) in &roof {
+        w.set_block(*p, stone);
+    }
+    let mut brain = crate::Brain::new(goal());
+    brain_tick(&mut brain, &w, &body, 1);
+    assert!(
+        !brain.goal_name().contains("night"),
+        "{}",
+        brain.goal_name()
+    );
+    for (p, _) in &roof {
+        w.set_block(*p, air);
+    }
+
+    // By day nothing stops it.
+    w.day_time = 6_000;
+    let mut brain = crate::Brain::new(goal());
+    brain_tick(&mut brain, &w, &body, 1);
+    assert!(
+        !brain.goal_name().contains("night"),
+        "{}",
+        brain.goal_name()
+    );
+}
+
+#[test]
+fn a_bot_low_on_food_tops_its_reserve_up_by_day_and_snacks_to_keep_healing() {
+    let mut w = air_world(&ground(64));
+    w.player.food = 20;
+    w.day_time = 1_000;
+    let body = body_at(&mut w, [0.5, 65.0, 0.5]);
+    let goal = GoalRegistry::default()
+        .create(&parse_spec("obtain:oak_log:4").unwrap())
+        .unwrap();
+    let mut brain = crate::Brain::new(goal);
+    let out = brain_tick(&mut brain, &w, &body, 1);
+    assert!(
+        brain.goal_name().contains("first: food reserve"),
+        "{} {:?}",
+        brain.goal_name(),
+        out.decisions
+    );
+    // With a reserve carried, no run.
+    w.inventory
+        .set(slot::HOTBAR, ItemStack::new(item("cooked_beef"), 4));
+    let goal = GoalRegistry::default()
+        .create(&parse_spec("obtain:oak_log:4").unwrap())
+        .unwrap();
+    let mut brain = crate::Brain::new(goal);
+    brain_tick(&mut brain, &w, &body, 1);
+    assert!(
+        !brain.goal_name().contains("reserve"),
+        "{}",
+        brain.goal_name()
+    );
+
+    // A food bar of 15 with bread at hand: eaten now (no waste), so natural regeneration
+    // keeps working; with steak only (8 points) the bar waits until it fits.
+    w.player.food = 15;
+    w.inventory
+        .set(slot::HOTBAR, ItemStack::new(item("bread"), 4));
+    let wants = |world: &World| {
+        with_ctx(world, &body, 20, &[], |ctx| {
+            crate::reflex::Reflexes::default()
+                .wanted(ctx, None)
+                .map(|w| w.kind())
+        })
+    };
+    assert_eq!(wants(&w), Some(crate::reflex::Kind::Eat));
+    w.inventory
+        .set(slot::HOTBAR, ItemStack::new(item("cooked_beef"), 4));
+    assert_eq!(wants(&w), None);
+}
+
+#[test]
+fn raw_meat_cooks_into_the_better_food() {
+    let w = world_with(&[]);
+    assert_eq!(
+        crate::hunger::cooked_form(&w.data, item("beef")),
+        Some(item("cooked_beef"))
+    );
+    assert_eq!(crate::hunger::cooked_form(&w.data, item("bread")), None);
+}
+
+fn full_of(fill: &str, extra: &[(usize, &str, i32)]) -> World {
+    let mut w = air_world(&ground(64));
+    for s in slot::MAIN..slot::OFFHAND {
+        w.inventory.set(s, ItemStack::new(item(fill), 64));
+    }
+    for &(s, name, n) in extra {
+        w.inventory.set(s, ItemStack::new(item(name), n));
+    }
+    w
+}
+
+#[test]
+fn a_craft_in_a_full_inventory_makes_room_first_and_spares_its_ingredients() {
+    use crate::skills::{Craft, MakeRoom};
+    let mut w = full_of("dirt", &[(slot::HOTBAR, "oak_planks", 2)]);
+    let body = body_at(&mut w, [0.5, 65.0, 0.5]);
+    let recipe = w
+        .data
+        .recipes_for(item("stick"))
+        .find(|r| r.fits_inventory())
+        .unwrap()
+        .clone();
+    let mut craft = Craft::new(recipe, 1);
+    let mut thrown = None;
+    for t in 1..20 {
+        let actions = with_ctx(&w, &body, t, &[], |ctx| {
+            craft.tick(ctx);
+            ctx.out.actions.clone()
+        });
+        if let Some(crate::Action::Click {
+            slot,
+            mode: soulbot_net::out::ClickMode::Throw,
+            ..
+        }) = actions.first()
+        {
+            thrown = Some(*slot);
+            break;
+        }
+    }
+    let thrown = usize::try_from(thrown.expect("no room made")).unwrap();
+    assert_eq!(w.inventory.get(thrown).item, item("dirt"));
+
+    // The ingredients stay even when they are the cheapest stack.
+    let w = full_of("dirt", &[(slot::HOTBAR, "gravel", 64)]);
+    let mut room = MakeRoom::sparing(vec![item("dirt")]);
+    let mut thrown = None;
+    for t in 1..20 {
+        let actions = with_ctx(&w, &body, t, &[], |ctx| {
+            room.tick(ctx);
+            ctx.out.actions.clone()
+        });
+        if let Some(crate::Action::Click { slot, .. }) = actions.first() {
+            thrown = Some(*slot);
+            break;
+        }
+    }
+    assert_eq!(thrown, i16::try_from(slot::HOTBAR).ok());
+}
+
+#[test]
+fn a_full_inventory_of_materials_goes_into_a_chest_and_junk_is_thrown() {
+    use crate::skills::{Tidy, wants_tidy};
+    let mut w = full_of("dirt", &[]);
+    let body = body_at(&mut w, [0.5, 65.0, 0.5]);
+    assert!(with_ctx(&w, &body, 1, &[], |ctx| wants_tidy(ctx)));
+    let mut materials = full_of("raw_iron", &[]);
+    let chest = BlockPos::new(2, 65, 0);
+    materials.set_block(
+        chest,
+        soulbot_data::BlockId(soulbot_data::block("chest").unwrap())
+            .default_state()
+            .0,
+    );
+    let mut tidy = Tidy::default();
+    let body = body_at(&mut materials, [0.5, 65.0, 0.5]);
+    let decisions = with_ctx(&materials, &body, 1, &[], |ctx| {
+        tidy.tick(ctx);
+        ctx.out.decisions.clone()
+    });
+    assert!(
+        decisions
+            .iter()
+            .any(|d| d.contains(&format!("storing them at {chest}"))),
+        "{decisions:?}"
+    );
 }

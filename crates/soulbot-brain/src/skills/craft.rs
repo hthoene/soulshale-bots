@@ -245,6 +245,7 @@ pub struct Craft {
     before: Option<u32>,
     took: bool,
     closing: bool,
+    room: super::room::RoomFirst,
 }
 
 impl Craft {
@@ -258,6 +259,7 @@ impl Craft {
             before: None,
             took: false,
             closing: false,
+            room: super::room::RoomFirst::default(),
         }
     }
 
@@ -289,6 +291,13 @@ impl Skill for Craft {
             } else {
                 Status::Failed("crafting gave nothing".to_owned())
             };
+        }
+        let recipe = &self.recipe;
+        if let Some(status) = self
+            .room
+            .tick(ctx, recipe.result, || ingredient_items(recipe))
+        {
+            return status;
         }
         if self.before.is_none() {
             self.before = Some(ctx.world.inventory.count(self.recipe.result));
@@ -393,6 +402,7 @@ pub struct Smelt {
     clicker: Clicker,
     waited: u32,
     before: Option<u32>,
+    room: super::room::RoomFirst,
 }
 
 impl Smelt {
@@ -404,6 +414,7 @@ impl Smelt {
             clicker: Clicker::default(),
             waited: 0,
             before: None,
+            room: super::room::RoomFirst::default(),
         }
     }
 
@@ -431,6 +442,25 @@ impl Skill for Smelt {
         else {
             return Status::Failed("not a cooking recipe".to_owned());
         };
+        let recipe = &self.recipe;
+        let data = ctx.data;
+        let spare = || {
+            let inv = &ctx.world.inventory;
+            let mut items = ingredient_items(recipe);
+            // The fuel stays too.
+            items.extend(
+                inv.storage_slots()
+                    .map(|s| inv.get(s).item)
+                    .filter(|&i| i != 0 && burn_ticks(data, i) > 0),
+            );
+            items
+        };
+        if !self.room.is_ready() {
+            let spare = spare();
+            if let Some(status) = self.room.tick(ctx, recipe.result, || spare) {
+                return status;
+            }
+        }
         if self.before.is_none() {
             self.before = Some(ctx.world.inventory.count(self.recipe.result));
         }
@@ -544,6 +574,15 @@ impl Smelt {
     }
 }
 
+/// Every item a recipe may consume.
+fn ingredient_items(recipe: &Recipe) -> Vec<u16> {
+    recipe
+        .ingredient_counts()
+        .into_iter()
+        .flat_map(|(ing, _)| ing.0)
+        .collect()
+}
+
 fn is_tool(item: u16) -> bool {
     soulbot_data::ItemId(item).tool().is_some()
 }
@@ -557,6 +596,8 @@ pub struct ChestTransfer {
     count: u32,
     moved: u32,
     clicker: Clicker,
+    /// Stays in the inventory when depositing everything (the blocks the bot builds with).
+    spare: Option<u16>,
 }
 
 impl ChestTransfer {
@@ -569,6 +610,15 @@ impl ChestTransfer {
             count: u32::MAX,
             moved: 0,
             clicker: Clicker::default(),
+            spare: None,
+        }
+    }
+
+    /// Deposits everything the bot does not protect except `spare`.
+    pub fn deposit_sparing(pos: BlockPos, spare: Option<u16>) -> Self {
+        Self {
+            spare,
+            ..Self::deposit(pos, None)
         }
     }
 
@@ -580,6 +630,7 @@ impl ChestTransfer {
             count,
             moved: 0,
             clicker: Clicker::default(),
+            spare: None,
         }
     }
 }
@@ -611,7 +662,9 @@ impl Skill for ChestTransfer {
             !s.is_empty()
                 && match self.item {
                     Some(i) => s.item == i,
-                    None => !crate::value::protected(data, keep, s.item),
+                    None => {
+                        Some(s.item) != self.spare && !crate::value::protected(data, keep, s.item)
+                    }
                 }
         };
         let slots: Vec<usize> = if self.deposit {

@@ -34,7 +34,7 @@ pub use interact::{Breed, Enchant, Farm, Fish, Trade, UsePortal};
 pub use movement::{Explore, GoTo};
 pub use place::{Place, PlaceNearby};
 pub use repair::{AnvilRepair, Combine, MendInOffhand, TakeOff};
-pub use room::MakeRoom;
+pub use room::{MakeRoom, Tidy, no_room_for, wants_tidy};
 pub use seal::{SealWater, leak};
 pub use survival::{Eat, Respawn, Sleep, Wait};
 pub use unstuck::Unstuck;

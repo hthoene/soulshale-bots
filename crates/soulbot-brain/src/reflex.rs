@@ -394,7 +394,7 @@ impl Reflexes {
         }
         let eating = current == Some(Kind::Eat);
         // Hurt: eat to keep healing (natural regeneration needs a full food bar).
-        let hungry = w.player.food <= 14 || hurt_and_peckish(&w.player);
+        let hungry = w.player.food <= 14 || hurt_and_peckish(&w.player) || topping_up(ctx);
         if (eating || hungry) && ok(Kind::Eat) && has_food(ctx) {
             return Some(Want::Eat);
         }
@@ -597,6 +597,16 @@ fn hurt_and_peckish(p: &soulbot_world::Player) -> bool {
     (p.health < 14.0 && p.food < 20) || (p.health < 20.0 && p.food < 18)
 }
 
+/// The food bar fell below the level natural regeneration needs (18) and the food at hand
+/// fits into it without waste: a player eats it now, so the bar never sits at 17 when a hit
+/// comes.
+fn topping_up(ctx: &Ctx<'_>) -> bool {
+    let food = ctx.world.player.food;
+    food < crate::hunger::HEALS
+        && crate::util::food_to_eat(ctx.world)
+            .is_some_and(|i| crate::util::safe_food_value(i) <= 20 - food)
+}
+
 /// The fight odds at which digging in beats fighting (expected damage half again the
 /// health the bot can spend).
 const HOPELESS: f64 = 1.5;
@@ -654,7 +664,7 @@ fn needs_torch(ctx: &Ctx<'_>) -> bool {
     });
     // Underground, or out in the night with torches to spare: light the work area so
     // nothing spawns next to the bot.
-    let night = ctx.world.is_night() && torches >= 8 && ctx.body.on_ground;
+    let night = ctx.world.is_night() && torches >= 8 && ctx.body.on_ground && !roofed;
     if !night && (!roofed || feet.y > 50) {
         return false;
     }

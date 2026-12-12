@@ -20,6 +20,7 @@ pub mod direct;
 pub mod goals;
 pub mod hunger;
 pub mod nether;
+pub mod night;
 pub mod planner;
 pub mod progress;
 pub mod recover;
@@ -379,6 +380,10 @@ pub struct Brain {
     relocating: bool,
     /// When the next recovery at low health may start (after one gave up).
     recover_rest: u64,
+    /// When the next night shelter (after one ended or failed) and the next food reserve
+    /// run may start.
+    night_rest: u64,
+    reserve_rest: u64,
     /// The bot's own count of its breath (one tick of air per tick with the eyes under
     /// water, four back per tick above, like Vanilla without Respiration): the server's air
     /// value may come late or not at all, this one never does.
@@ -414,6 +419,8 @@ impl Brain {
             progress: progress::Progress::default(),
             relocating: false,
             recover_rest: 0,
+            night_rest: 0,
+            reserve_rest: 0,
             breath: soulbot_world::MAX_AIR,
         }
     }
@@ -476,7 +483,8 @@ impl Brain {
             return;
         }
         let feeds = ctx.keep.iter().any(|&i| util::safe_food_value(i) > 0)
-            || self.goal.name().starts_with("get food");
+            || self.goal.name().starts_with("get food")
+            || self.goal.name().starts_with("food reserve");
         let need: Box<dyn Goal> = if !feeds && hunger::needs_food(ctx) {
             ctx.out.decide("hungry and no food: getting food first");
             Box::new(hunger::GetFood::new(hunger::ENOUGH))
@@ -489,6 +497,30 @@ impl Brain {
             ));
             self.recover_rest = ctx.tick + 1200;
             Box::new(recover::Recover::default())
+        } else if ctx.tick >= self.night_rest
+            && !self.goal.name().starts_with("follow")
+            && night::needs_shelter(ctx)
+        {
+            ctx.out.decide(format!(
+                "dusk (time {}) out in the open without armour: stopping {} for the night",
+                ctx.world.time_of_day(),
+                self.goal.name()
+            ));
+            self.night_rest = ctx.tick + 1200;
+            Box::new(night::Night::default())
+        } else if !feeds
+            && self.goal.expects_progress()
+            && ctx.tick >= self.reserve_rest
+            && hunger::wants_reserve(ctx)
+        {
+            ctx.out.decide(format!(
+                "{} food points carried (food {}): topping the reserve up before {}",
+                hunger::food_points(ctx),
+                ctx.world.player.food,
+                self.goal.name()
+            ));
+            self.reserve_rest = ctx.tick + 6000;
+            Box::new(hunger::GetFood::reserve())
         } else {
             return;
         };
@@ -734,7 +766,10 @@ impl Brain {
         }
         if self.skill.is_none() && ctx.tick >= self.upkeep_at {
             self.upkeep_at = ctx.tick + 100;
-            if let Some(s) = wear::upkeep_skill(ctx) {
+            let tidy = || {
+                skills::wants_tidy(ctx).then(|| Box::new(skills::Tidy::default()) as Box<dyn Skill>)
+            };
+            if let Some(s) = wear::upkeep_skill(ctx).or_else(tidy) {
                 ctx.out.decide(format!("gear: {}", s.name()));
                 self.upkeep = Some(s.name());
                 self.recovering = false;
