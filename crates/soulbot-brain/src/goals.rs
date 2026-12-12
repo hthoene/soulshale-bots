@@ -661,12 +661,17 @@ fn progress_u32(v: &Value, key: &str) -> u32 {
         .unwrap_or(0)
 }
 
-/// Kill `count` entities of a type.
+/// Kill `count` entities of a type. A kill counts only when the bot saw the target die
+/// (its health at 0): a mob that ran, flew or teleported out of sight is no kill.
 #[derive(Debug)]
 pub struct Kill {
     kind: u16,
     count: u32,
     killed: u32,
+    /// The target of the last fight, once that fight ended as done.
+    fought: Option<i32>,
+    /// The target of the running fight.
+    target: Option<i32>,
 }
 
 impl Kill {
@@ -675,6 +680,8 @@ impl Kill {
             kind,
             count,
             killed: 0,
+            fought: None,
+            target: None,
         }
     }
 }
@@ -694,6 +701,16 @@ impl Goal for Kill {
     }
 
     fn next(&mut self, ctx: &mut Ctx<'_>) -> Plan {
+        // A dead mob stays in the world for its death animation; one that is gone left.
+        if let Some(id) = self.fought.take()
+            && ctx
+                .world
+                .entities
+                .get(&id)
+                .is_some_and(|e| e.health.is_some_and(|h| h <= 0.0))
+        {
+            self.killed += 1;
+        }
         if self.killed >= self.count {
             return Plan::Done;
         }
@@ -719,14 +736,18 @@ impl Goal for Kill {
                     ctx.world.player.health
                 ))
             }
-            Some(e) => Plan::Skill(Box::new(Fight::new(e.id))),
+            Some(e) => {
+                self.target = Some(e.id);
+                Plan::Skill(Box::new(Fight::new(e.id)))
+            }
             None => Plan::Skill(Box::new(Explore::surface(48, 1))),
         }
     }
 
     fn finished(&mut self, skill: &str, status: &Status) {
+        let target = self.target.take();
         if skill.starts_with("fight") && *status == Status::Done {
-            self.killed += 1;
+            self.fought = target;
         }
     }
 
