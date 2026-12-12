@@ -252,6 +252,10 @@ enum Cmd {
         /// Append the result lines to this file.
         #[arg(long)]
         out: Option<PathBuf>,
+        /// Append the bots' decisions, notes and deaths during play to this file (JSON lines
+        /// with the scenario's name): why each bot did what it did.
+        #[arg(long)]
+        log: Option<PathBuf>,
         #[arg(long)]
         http: Option<SocketAddr>,
     },
@@ -456,6 +460,7 @@ async fn run_scenarios(cmd: Cmd) -> Result<(), String> {
         prefix,
         seed,
         out,
+        log,
         http,
     } = cmd
     else {
@@ -473,6 +478,7 @@ async fn run_scenarios(cmd: Cmd) -> Result<(), String> {
         prefix,
         seed,
         out,
+        log,
     };
     soulbot::scenario::run(&fleet, &spec).await
 }

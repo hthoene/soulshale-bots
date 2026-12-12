@@ -141,13 +141,35 @@ pub enum Event {
         kind: u16,
         pos: [f64; 3],
         data: i32,
+        /// Body yaw in degrees.
+        yaw: f32,
     },
     MoveEntity {
         id: i32,
         delta: [f64; 3],
+        /// The new body yaw in degrees, when the packet carries one.
+        yaw: Option<f32>,
+    },
+    /// `update_mob_effect`: an effect (`minecraft:mob_effect` id) on an entity, with its
+    /// amplifier (0: level I).
+    Effect {
+        id: i32,
+        effect: i32,
+        amplifier: i32,
+    },
+    /// `remove_mob_effect`.
+    EffectGone {
+        id: i32,
+        effect: i32,
+    },
+    /// `move_entity_rot`: only the body rotation changed.
+    EntityYaw {
+        id: i32,
+        yaw: f32,
     },
     EntityAt {
         id: i32,
+        yaw: Option<f32>,
         pos: [f64; 3],
     },
     RemoveEntities(Vec<i32>),
@@ -171,6 +193,12 @@ pub enum Event {
         int16: Option<i32>,
         /// `Entity.DATA_AIR_SUPPLY_ID`: ticks of breath left (300 when full).
         air: Option<i32>,
+        /// Villager data: type, profession and level (registry ids, level 1..=5).
+        villager: Option<[i32; 3]>,
+        /// The byte at index 17: `Shulker.DATA_PEEK_ID` (0 closed, up to 100 open).
+        byte17: Option<u8>,
+        /// The int at index 17: `Guardian.DATA_ID_ATTACK_TARGET` (0: none).
+        int17: Option<i32>,
     },
     /// `set_equipment`: what an entity wears and holds (equipment slot ordinal, stack).
     Equipment {
@@ -342,6 +370,7 @@ fn entities(packet: i32, r: &mut Reader<'_>) -> Result<Option<Event>> {
                 kind: u16::try_from(e.entity_type).unwrap_or(u16::MAX),
                 pos: [e.position.x, e.position.y, e.position.z],
                 data: e.data,
+                yaw: angle(e.y_rot),
             }
         }
         id::MOVE_ENTITY_POS => {
@@ -349,6 +378,7 @@ fn entities(packet: i32, r: &mut Reader<'_>) -> Result<Option<Event>> {
             Event::MoveEntity {
                 id: m.entity_id,
                 delta: delta_blocks(&m.delta),
+                yaw: None,
             }
         }
         id::MOVE_ENTITY_POS_ROT => {
@@ -356,7 +386,25 @@ fn entities(packet: i32, r: &mut Reader<'_>) -> Result<Option<Event>> {
             Event::MoveEntity {
                 id: m.entity_id,
                 delta: delta_blocks(&m.delta),
+                yaw: Some(angle(m.y_rot)),
             }
+        }
+        // Entity, effect, amplifier, duration, flags.
+        id::UPDATE_MOB_EFFECT => Event::Effect {
+            id: r.varint()?,
+            effect: r.varint()?,
+            amplifier: r.varint()?,
+        },
+        id::REMOVE_MOB_EFFECT => Event::EffectGone {
+            id: r.varint()?,
+            effect: r.varint()?,
+        },
+        // Entity id, yaw and pitch as angle bytes, on ground.
+        id::MOVE_ENTITY_ROT => {
+            let id = r.varint()?;
+            #[allow(clippy::cast_possible_wrap, reason = "an angle byte")]
+            let yaw = angle(r.u8()? as i8);
+            Event::EntityYaw { id, yaw }
         }
         id::ENTITY_POSITION_SYNC => {
             let s = EntityPositionSync::decode(r)?;
@@ -370,6 +418,7 @@ fn entities(packet: i32, r: &mut Reader<'_>) -> Result<Option<Event>> {
             Event::EntityAt {
                 id: s.entity_id,
                 pos: [p.x, p.y, p.z],
+                yaw: Some(s.y_rot),
             }
         }
         id::TELEPORT_ENTITY => {
@@ -382,6 +431,7 @@ fn entities(packet: i32, r: &mut Reader<'_>) -> Result<Option<Event>> {
             Event::EntityAt {
                 id: t.entity_id,
                 pos: [p.x, p.y, p.z],
+                yaw: (t.relatives & 0b1000 == 0).then_some(t.change.y_rot),
             }
         }
         id::REMOVE_ENTITIES => Event::RemoveEntities(RemoveEntities::decode(r)?.ids.0),
@@ -594,6 +644,11 @@ fn varint_u32(r: &mut Reader<'_>) -> Result<u32> {
     u32::try_from(v).map_err(|_| soulshale_protocol::Error::Invalid("negative id"))
 }
 
+/// An angle byte (256 steps per turn) in degrees.
+fn angle(b: i8) -> f32 {
+    f32::from(b) * 360.0 / 256.0
+}
+
 fn delta_blocks(delta: &VecDelta) -> [f64; 3] {
     let mut out = [0.0; 3];
     let mut add = |d: &[i16; 3]| {
@@ -651,6 +706,8 @@ const MOB_FLAGS_INDEX: u8 = 15;
 const SWELL_INDEX: u8 = 16;
 /// `Entity.DATA_AIR_SUPPLY_ID`.
 const AIR_INDEX: u8 = 1;
+/// `Shulker.DATA_PEEK_ID` (byte), `Guardian.DATA_ID_ATTACK_TARGET` (int).
+const INDEX_17: u8 = 17;
 
 /// Entity data: the air supply, the item of item entities, the pose, the health (index 9 as a float; the
 /// world model keeps it for living entities only), the living and mob flags and the int at
@@ -661,6 +718,7 @@ fn entity_data(r: &mut Reader<'_>) -> Result<Option<Event>> {
     let (mut item, mut pose, mut health) = (None, None, None);
     let (mut living_flags, mut mob_flags, mut int16) = (None, None, None);
     let mut air = None;
+    let (mut villager, mut byte17, mut int17) = (None, None, None);
     loop {
         let index = r.u8()?;
         if index == 0xFF {
@@ -672,6 +730,7 @@ fn entity_data(r: &mut Reader<'_>) -> Result<Option<Event>> {
                 match index {
                     LIVING_FLAGS_INDEX => living_flags = Some(v),
                     MOB_FLAGS_INDEX => mob_flags = Some(v),
+                    INDEX_17 => byte17 = Some(v),
                     _ => {}
                 }
             }
@@ -681,6 +740,7 @@ fn entity_data(r: &mut Reader<'_>) -> Result<Option<Event>> {
                 match index {
                     SWELL_INDEX => int16 = Some(v),
                     AIR_INDEX => air = Some(v),
+                    INDEX_17 => int17 = Some(v),
                     _ => {}
                 }
             }
@@ -694,9 +754,7 @@ fn entity_data(r: &mut Reader<'_>) -> Result<Option<Event>> {
                 }
             }
             18 => {
-                for _ in 0..3 {
-                    r.varint()?;
-                }
+                villager = Some([r.varint()?, r.varint()?, r.varint()?]);
             }
             // The effect particles: an empty list is read past (a server may send it with
             // every change, and a creeper's fuse comes after it); particles stop decoding.
@@ -739,7 +797,13 @@ fn entity_data(r: &mut Reader<'_>) -> Result<Option<Event>> {
             _ => break,
         }
     }
-    let flags = living_flags.is_some() || mob_flags.is_some() || int16.is_some() || air.is_some();
+    let flags = living_flags.is_some()
+        || mob_flags.is_some()
+        || int16.is_some()
+        || air.is_some()
+        || villager.is_some()
+        || byte17.is_some()
+        || int17.is_some();
     if item.is_none() && pose.is_none() && health.is_none() && !flags {
         return Ok(None);
     }
@@ -752,6 +816,9 @@ fn entity_data(r: &mut Reader<'_>) -> Result<Option<Event>> {
         mob_flags,
         int16,
         air,
+        villager,
+        byte17,
+        int17,
     }))
 }
 

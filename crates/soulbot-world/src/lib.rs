@@ -75,6 +75,17 @@ pub struct Player {
     pub tossed: Vec<(u16, u64)>,
     /// Ticks of breath left (300 when full), as the server last sent it.
     pub air: i32,
+    /// Active effects (`minecraft:mob_effect` id, amplifier) as the server sent them.
+    pub effects: Vec<(i32, i32)>,
+}
+
+impl Player {
+    /// The amplifier of an active effect (`levitation`, `slow_falling`, …).
+    pub fn effect(&self, name: &str) -> Option<i32> {
+        let id =
+            i32::from(soulbot_data::tables::registry::MOB_EFFECT.id(&format!("minecraft:{name}"))?);
+        self.effects.iter().find(|e| e.0 == id).map(|e| e.1)
+    }
 }
 
 /// How the server judged a player's hit, from the sound `Player.attack` plays where the
@@ -243,6 +254,7 @@ impl World {
                 self.player.game_mode = spawn.game_mode;
                 self.player.dead = false;
                 self.player.air = MAX_AIR;
+                self.player.effects.clear();
             }
             Event::Chunk { x, z, sections } => {
                 let biomes = self
@@ -395,6 +407,7 @@ impl World {
                 uuid,
                 kind,
                 pos,
+                yaw,
                 ..
             } => {
                 self.entities.insert(
@@ -416,22 +429,49 @@ impl World {
                         aggressive: false,
                         swell: 0,
                         size: 0,
+                        yaw: *yaw,
+                        profession: None,
+                        peek: 0,
+                        beam_target: 0,
                     },
                 );
             }
-            Event::MoveEntity { id, delta } => {
+            Event::MoveEntity { id, delta, yaw } => {
                 if let Some(e) = self.entities.get_mut(id) {
                     for (p, d) in e.pos.iter_mut().zip(delta) {
                         *p += d;
                     }
                     e.pos_tick = self.tick;
+                    if let Some(y) = yaw {
+                        e.yaw = *y;
+                    }
                 }
             }
-            Event::EntityAt { id, pos } => {
+            Event::EntityYaw { id, yaw } => {
+                if let Some(e) = self.entities.get_mut(id) {
+                    e.yaw = *yaw;
+                }
+            }
+            Event::EntityAt { id, pos, yaw } => {
                 if let Some(e) = self.entities.get_mut(id) {
                     e.pos = *pos;
                     e.pos_tick = self.tick;
+                    if let Some(y) = yaw {
+                        e.yaw = *y;
+                    }
                 }
+            }
+            Event::Effect {
+                id,
+                effect,
+                amplifier,
+            } if *id == self.player.entity_id => {
+                let fx = &mut self.player.effects;
+                fx.retain(|e| e.0 != *effect);
+                fx.push((*effect, *amplifier));
+            }
+            Event::EffectGone { id, effect } if *id == self.player.entity_id => {
+                self.player.effects.retain(|e| e.0 != *effect);
             }
             Event::RemoveEntities(ids) => {
                 for id in ids {
@@ -445,56 +485,7 @@ impl World {
                     e.velocity = *velocity;
                 }
             }
-            Event::EntityData {
-                id,
-                item,
-                pose,
-                health,
-                living_flags,
-                mob_flags,
-                int16,
-                air,
-            } => {
-                if *id == self.player.entity_id {
-                    if let Some(p) = pose {
-                        self.player.pose = *p;
-                    }
-                    if let Some(a) = air {
-                        self.player.air = *a;
-                    }
-                }
-                if let Some(e) = self.entities.get_mut(id) {
-                    if let Some(i) = item {
-                        e.item = Some(i.clone());
-                    }
-                    if let Some(p) = pose {
-                        e.pose = *p;
-                    }
-                    if health.is_some() && e.is_living() {
-                        e.health = *health;
-                    }
-                    if let Some(f) = living_flags {
-                        let using = f & 1 != 0;
-                        if using && !e.using_item {
-                            e.using_since = self.tick;
-                        }
-                        e.using_item = using;
-                    }
-                    if let Some(f) = mob_flags
-                        && !e.is_player()
-                    {
-                        e.aggressive = f & 4 != 0;
-                    }
-                    if let Some(v) = int16 {
-                        // Index 16: a creeper's fuse, a slime's size.
-                        if e.name() == "creeper" {
-                            e.swell = *v;
-                        } else if e.is_slime() {
-                            e.size = *v;
-                        }
-                    }
-                }
-            }
+            Event::EntityData { .. } => self.apply_entity_data(event),
             Event::Equipment { id, slots } => {
                 if let Some(e) = self.entities.get_mut(id) {
                     for (slot, stack) in slots {
@@ -524,6 +515,74 @@ impl World {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// `set_entity_data` of the player or another entity.
+    fn apply_entity_data(&mut self, event: &Event) {
+        let Event::EntityData {
+            id,
+            item,
+            pose,
+            health,
+            living_flags,
+            mob_flags,
+            int16,
+            air,
+            villager,
+            byte17,
+            int17,
+        } = event
+        else {
+            return;
+        };
+        if *id == self.player.entity_id {
+            if let Some(p) = pose {
+                self.player.pose = *p;
+            }
+            if let Some(a) = air {
+                self.player.air = *a;
+            }
+        }
+        if let Some(e) = self.entities.get_mut(id) {
+            if let Some(i) = item {
+                e.item = Some(i.clone());
+            }
+            if let Some(p) = pose {
+                e.pose = *p;
+            }
+            if health.is_some() && e.is_living() {
+                e.health = *health;
+            }
+            if let Some(f) = living_flags {
+                let using = f & 1 != 0;
+                if using && !e.using_item {
+                    e.using_since = self.tick;
+                }
+                e.using_item = using;
+            }
+            if let Some(f) = mob_flags
+                && !e.is_player()
+            {
+                e.aggressive = f & 4 != 0;
+            }
+            if let Some(v) = villager {
+                e.profession = u16::try_from(v[1]).ok();
+            }
+            if let Some(b) = byte17 {
+                e.peek = *b;
+            }
+            if let Some(t) = int17 {
+                e.beam_target = *t;
+            }
+            if let Some(v) = int16 {
+                // Index 16: a creeper's fuse, a slime's size.
+                if e.name() == "creeper" {
+                    e.swell = *v;
+                } else if e.is_slime() {
+                    e.size = *v;
+                }
+            }
         }
     }
 

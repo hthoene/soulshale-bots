@@ -32,6 +32,14 @@ pub struct Entity {
     pub size: i32,
     /// The items in its main hand and offhand, once the server sent them (0: empty).
     pub hands: [Option<u16>; 2],
+    /// Body yaw in degrees, as the server last sent it.
+    pub yaw: f32,
+    /// A villager's profession (`minecraft:villager_profession` id), once the server sent it.
+    pub profession: Option<u16>,
+    /// How far a shulker's shell is open (0 closed, up to 100).
+    pub peek: u8,
+    /// The entity a guardian aims its beam at (0: none).
+    pub beam_target: i32,
 }
 
 impl Entity {
@@ -86,6 +94,13 @@ impl Entity {
     /// Centre of the bounding box.
     pub fn center(&self) -> [f64; 3] {
         [self.pos[0], self.pos[1] + self.height() / 2.0, self.pos[2]]
+    }
+
+    /// A villager's profession without the namespace (`farmer`, `none`, `nitwit`), once
+    /// known.
+    pub fn profession_name(&self) -> Option<&'static str> {
+        let name = soulbot_data::tables::registry::VILLAGER_PROFESSION.name(self.profession?)?;
+        Some(name.trim_start_matches("minecraft:"))
     }
 
     pub fn dist_sq(&self, p: [f64; 3]) -> f64 {

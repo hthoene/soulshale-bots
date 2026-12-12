@@ -25,6 +25,8 @@ const ADMIRE_LIMIT: u64 = 220;
 const APPROACH: &str = "cannot get to the piglin";
 /// Failed steps in a row before the goal gives up.
 const MAX_FAILS: u32 = 8;
+/// A piglin is bartered with only this far from every brute (brutes attack on sight).
+const BRUTE_ROOM: f64 = 16.0;
 
 fn named(name: &str) -> u16 {
     soulbot_data::item(name).unwrap_or(0)
@@ -194,6 +196,13 @@ impl Goal for BarterGoal {
             return Self::gold(ctx, left);
         }
         let refused = &self.refused;
+        // Never next to a brute: it attacks whoever wears gold.
+        let brutes: Vec<[f64; 3]> = ctx
+            .world
+            .nearby_entities(PIGLIN_SIGHT + BRUTE_ROOM, |e| e.name() == "piglin_brute")
+            .iter()
+            .map(|e| e.pos)
+            .collect();
         let piglin = ctx
             .world
             .nearby_entities(PIGLIN_SIGHT, |e| {
@@ -201,9 +210,19 @@ impl Goal for BarterGoal {
                     && !e.aggressive
                     && !refused.contains(&e.id)
                     && !crate::skills::avoided_mob(ctx, e.id)
+                    && brutes.iter().all(|b| {
+                        let d = [b[0] - e.pos[0], b[1] - e.pos[1], b[2] - e.pos[2]];
+                        d[0] * d[0] + d[1] * d[1] + d[2] * d[2] > BRUTE_ROOM * BRUTE_ROOM
+                    })
             })
             .first()
             .map(|e| e.id);
+        if piglin.is_none() && !brutes.is_empty() {
+            ctx.out.decide(format!(
+                "barter: {} piglin brute(s) about, only piglins {BRUTE_ROOM:.0} blocks away from them",
+                brutes.len()
+            ));
+        }
         match piglin {
             Some(id) => {
                 self.search = None;

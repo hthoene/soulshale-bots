@@ -1,7 +1,7 @@
 name = "ocean_monument"
-description = "Ocean monument: under water at the monument's walls, guardians shoot their beams, elder guardians give mining fatigue."
+description = "Ocean monument: at the sea surface above the monument; the bots dive to the guardians (beams, breath, mining fatigue of the elder guardians)."
 structure = "minecraft:monument"
-y = 56
+y = 62
 radius = 20
 water = true
 bots = 2

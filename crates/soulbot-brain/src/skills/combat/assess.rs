@@ -282,7 +282,10 @@ fn estimate(ctx: &Ctx<'_>, single_file: bool, here: bool, extra: Option<i32>) ->
         let dist = e.dist_sq(me).sqrt();
         let melee = matches!(style, Style::Melee | Style::Enderman | Style::Creeper);
         let shooter = matches!(style, Style::Ranged | Style::Rush) && !melee;
-        let walk = reachable(w, me, e);
+        // A shulker sits still: a way is built up to it. A water mob is swum to.
+        let walk = reachable(w, me, e)
+            || (e.name() == "shulker" && scaffold >= 4)
+            || (tactics::aquatic(e.name()) && ctx.body.in_water);
         let shoot = can_shoot(w, e);
         let mut dps = mob_dps(e);
         if style == Style::Creeper {

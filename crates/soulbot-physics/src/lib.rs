@@ -57,6 +57,9 @@ pub struct Body {
     pub eyes_in_water: bool,
     /// The sneak key is held: on the ground the body stops at edges instead of falling.
     pub sneaking: bool,
+    /// The amplifier of a levitation effect on the player (a shulker's bullet): the body
+    /// rises instead of falling, like the client does it (`LivingEntity.travel`).
+    pub levitation: Option<i32>,
 }
 
 /// Facts of one tick for the caller.
@@ -213,7 +216,9 @@ impl Body {
         }
         let loaded = world.state(below).is_some();
         let mut vy = self.velocity[1];
-        if loaded {
+        if let Some(amp) = self.levitation {
+            vy += (0.05 * f64::from(amp + 1) - vy) * 0.2;
+        } else if loaded {
             vy -= GRAVITY;
         } else {
             vy = -0.1;

@@ -180,6 +180,8 @@ pub struct ScenarioSpec {
     pub seed: u64,
     /// Append one JSON line per run here.
     pub out: Option<PathBuf>,
+    /// Append the bots' decisions, notes and deaths during play here.
+    pub log: Option<PathBuf>,
 }
 
 /// Runs every scenario of `spec` once, one after the other.
@@ -192,6 +194,7 @@ pub async fn run(fleet: &Arc<Fleet>, spec: &ScenarioSpec) -> Result<(), String> 
     for (k, sc) in scenarios.iter().enumerate() {
         let seed = spec.seed.wrapping_add(1000 * k as u64);
         let mut r = Run::new(fleet, sc, &spec.prefix, seed);
+        r.log.clone_from(&spec.log);
         let result = r.play().await;
         r.leave().await;
         println!("{result}");
@@ -261,6 +264,8 @@ struct Run<'a> {
     names: Vec<String>,
     seed: u64,
     rx: broadcast::Receiver<Arc<Value>>,
+    /// See [`ScenarioSpec::log`].
+    log: Option<PathBuf>,
 }
 
 impl<'a> Run<'a> {
@@ -271,6 +276,7 @@ impl<'a> Run<'a> {
             names: (1..=sc.bots).map(|i| format!("{prefix}{i}")).collect(),
             seed,
             rx: fleet.subscribe(),
+            log: None,
         }
     }
 
@@ -664,19 +670,28 @@ impl<'a> Run<'a> {
         })
     }
 
-    /// Deaths from the log: the bots that died since the last look.
+    /// Deaths from the log: the bots that died since the last look. Their decisions, notes
+    /// and deaths go to the scenario log meanwhile.
     fn drain(&mut self, outcomes: &mut [Outcome]) -> Vec<String> {
         let mut died = Vec::new();
+        let mut lines = Vec::new();
         loop {
             let e = match self.rx.try_recv() {
                 Ok(e) => e,
                 Err(broadcast::error::TryRecvError::Lagged(_)) => continue,
-                Err(_) => return died,
+                Err(_) => break,
             };
-            if e.get("kind").and_then(Value::as_str) != Some("death") {
+            let kind = e.get("kind").and_then(Value::as_str);
+            let bot = e.get("bot").and_then(Value::as_str).unwrap_or_default();
+            let ours = self.names.iter().any(|n| n == bot);
+            if ours && matches!(kind, Some("decision" | "note" | "death")) {
+                let mut l = (*e).clone();
+                l["scenario"] = json!(self.sc.name);
+                lines.push(l);
+            }
+            if kind != Some("death") {
                 continue;
             }
-            let bot = e.get("bot").and_then(Value::as_str).unwrap_or_default();
             if let Some(i) = self.names.iter().position(|n| n == bot) {
                 outcomes[i].deaths += 1;
                 let text = e.get("text").and_then(Value::as_str).map(str::to_owned);
@@ -684,6 +699,12 @@ impl<'a> Run<'a> {
                 died.push(bot.to_owned());
             }
         }
+        if let Some(path) = &self.log {
+            for l in &lines {
+                append(path, l);
+            }
+        }
+        died
     }
 }
 

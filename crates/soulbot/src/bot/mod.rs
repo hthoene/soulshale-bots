@@ -743,6 +743,7 @@ impl Bot {
             .is_loaded(soulbot_net::floor_i32(p[0]), soulbot_net::floor_i32(p[2]));
         if !self.world.player.dead && loaded {
             let data = Arc::clone(&self.shared.data);
+            self.body.levitation = self.world.player.effect("levitation");
             self.body.tick(&out.controls, &self.world, &data);
         }
         if let Some(h) = self.human.as_mut() {
