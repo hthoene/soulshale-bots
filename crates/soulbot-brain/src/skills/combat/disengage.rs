@@ -17,6 +17,8 @@ use crate::{Ctx, Skill, Status};
 pub const WINNABLE: f64 = 0.6;
 /// Ticks without a threat nearby before the danger counts as gone.
 const QUIET: u32 = 40;
+/// Ticks in cover after which a bot that cannot heal there walks off instead.
+const COVER_WAIT: u64 = 300;
 
 /// Where the bot gets away to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -383,6 +385,20 @@ impl Disengage {
             self.seen = 0;
             self.tried.push(p);
             self.mode = None;
+            return Status::Running;
+        }
+        // Waiting in cover only helps while the bot heals; without the food for that, a
+        // shooter that stays (in the shade of a tree by day) is waited for in vain: walk off
+        // out of its range instead.
+        let heals =
+            ctx.world.player.food >= crate::hunger::HEALS || util::food_to_eat(ctx.world).is_some();
+        if !heals
+            && ctx.tick > self.started + COVER_WAIT
+            && threats.iter().all(|e| tactics::can_outrun(e.name()))
+        {
+            ctx.out.note("disengage: cannot heal in cover, leaving");
+            self.stop_parts(ctx);
+            self.mode = Some(Mode::Run);
             return Status::Running;
         }
         if let Some(t) = threats.first() {

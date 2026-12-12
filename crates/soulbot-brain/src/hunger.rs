@@ -34,10 +34,17 @@ pub fn food_points(ctx: &Ctx<'_>) -> u32 {
         .sum()
 }
 
-/// Hungry and nothing safe to eat in the inventory.
+/// At or below this health a bot that cannot heal (natural regeneration needs a food level of
+/// [`HEALS`]) gets food first: walking around on a heart for an hour is what no player does.
+pub const HURT: f32 = 10.0;
+/// The food level natural regeneration needs.
+pub const HEALS: i32 = 18;
+
+/// Hungry (or hurt without healing) and nothing safe to eat in the inventory.
 pub fn needs_food(ctx: &Ctx<'_>) -> bool {
     let p = &ctx.world.player;
-    !p.dead && p.game_mode % 2 == 0 && p.food <= HUNGRY && food_points(ctx) == 0
+    let hurt = p.health <= HURT && p.food < HEALS;
+    !p.dead && p.game_mode % 2 == 0 && (p.food <= HUNGRY || hurt) && food_points(ctx) == 0
 }
 
 /// Safe, everyday foods, best first (nutrition plus saturation).
