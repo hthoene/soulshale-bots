@@ -422,6 +422,16 @@ runs in one slice with the lowest CPU and IO weight at idle priority, and `yield
 slice while a more important job works (a directory exists or a unit uses CPU). Settings go to
 `/etc/soulbot-arena.conf` (ports, bot count, Vanilla jar and heap, memory limit, yield signals).
 
+### Replaying bot runs on Vanilla
+
+A Soulshale server with `debug.session-recording = true` records what every player sends, so a
+run of one or several bots on it can be replayed on real Vanilla and compared tick by tick: the
+world, the players and what each client receives. `debug.session-max-minutes` cuts long runs
+into sessions of bounded length (each with its own copy of the world). `scripts/replay/submit-recording.sh
+<url> <token file> <recording folder>...` hands finished recordings (with their `complete`
+file) to a replay queue as source `bots`; that queue compares them after all sessions of real
+players and keeps them only for a few days.
+
 ## Inventory and food
 
 One keep ranking, read from Vanilla's data, decides what a bot gives up first: the goal's items,
