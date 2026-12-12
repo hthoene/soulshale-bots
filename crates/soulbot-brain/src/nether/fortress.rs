@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use soulbot_data::GameData;
 use soulbot_net::BlockPos;
 use soulbot_path::Goal as PathGoal;
+use soulbot_world::sight;
 
 use crate::career::Journey;
 use crate::planner::{self, Next};
@@ -17,12 +18,15 @@ use crate::{Ctx, Goal, Plan, Skill, Status};
 const SIGHT: i32 = 96;
 /// A search leg in one heading before it is checked again.
 const SEARCH_LEG: u32 = 400;
-/// How close to the spawner the bot waits for blazes (they spawn within four blocks of it).
-const SPAWNER_STAND: f64 = 5.0;
-/// Squared distance from the spawner beyond which the bot walks back to it.
-const SPAWNER_FAR: i64 = 36;
+/// How close to the spawner the bot waits for blazes, the spawner in view (they spawn within
+/// four blocks of it, and only while a player is within 16).
+const SPAWNER_STAND: f64 = 7.0;
+/// Where the bot waits when the spawner cannot be got close to: still within its range.
+const SPAWNER_RANGE: f64 = 13.0;
 /// Ticks the bot waits at the spawner for a blaze before it looks again.
 const SPAWNER_WAIT: u32 = 900;
+/// The walk to the blaze spawner.
+const SPAWNER_WALK: &str = "the blaze spawner";
 /// Failed steps in a row before the goal gives up.
 const MAX_FAILS: u32 = 8;
 /// Fortress spots walked to before the bot has seen it all.
@@ -62,6 +66,8 @@ pub struct Fortress {
     /// Fortress spots walked to (the next one is somewhere else).
     visited: Vec<BlockPos>,
     fails: u32,
+    /// Walks to the spawner that failed: then a place farther off, still in its range.
+    spawner_fails: u32,
 }
 
 impl Fortress {
@@ -88,6 +94,7 @@ impl Fortress {
             spawner: None,
             visited: Vec::new(),
             fails: 0,
+            spawner_fails: 0,
         })
     }
 
@@ -189,10 +196,21 @@ impl Fortress {
         if self.rods() {
             self.look_for_spawner(ctx);
             if let Some(sp) = self.spawner {
-                if feet.dist_sq(sp) > SPAWNER_FAR {
+                // Close with the spawner in view, else (that way failed) anywhere in its
+                // range with it in view: the blazes come to the bot.
+                let stand = if self.spawner_fails.is_multiple_of(2) {
+                    SPAWNER_STAND
+                } else {
+                    SPAWNER_RANGE
+                };
+                let eye = ctx.body.eye();
+                let at = crate::util::center(sp);
+                let d = (at[0] - eye[0]).hypot(at[1] - eye[1]).hypot(at[2] - eye[2]);
+                let in_view = sight::aim_block(ctx.world, eye, sp, None, stand).is_some();
+                if d > stand || !in_view {
                     return Plan::Skill(Box::new(GoTo::new(
-                        PathGoal::Near(sp, SPAWNER_STAND),
-                        "the blaze spawner",
+                        PathGoal::Reach(sp, stand),
+                        SPAWNER_WALK,
                     )));
                 }
                 return Plan::Skill(Box::new(AtSpawner::new(sp)));
@@ -259,8 +277,17 @@ impl Goal for Fortress {
         if self.fails >= MAX_FAILS {
             return Plan::Failed(format!("{MAX_FAILS} failed steps in a row"));
         }
-        // What is in sight first: a blaze to fight, wart to pick.
-        if let Next::Do(s) = planner::probe(ctx, self.item, self.count) {
+        // What is in sight first: a blaze to fight, wart to pick. Blazes behind walls (in
+        // the spawner's room above) are not hunted: the way to them is the spawner's.
+        let hidden_blazes = self.rods() && {
+            let eye = ctx.body.eye();
+            let blazes = ctx.world.nearby_entities(24.0, |e| e.name() == "blaze");
+            !blazes.is_empty()
+                && blazes
+                    .iter()
+                    .all(|e| !crate::skills::line_clear(ctx.world, eye, e.center()))
+        };
+        if !hidden_blazes && let Next::Do(s) = planner::probe(ctx, self.item, self.count) {
             return Plan::Skill(s);
         }
         // Rods are the aim, but wart growing close by is picked on the way (a player brews
@@ -285,6 +312,9 @@ impl Goal for Fortress {
     fn finished(&mut self, skill: &str, status: &Status) {
         if let Some(s) = self.search.as_mut() {
             s.finished(skill, status);
+        }
+        if skill.ends_with(SPAWNER_WALK) && matches!(status, Status::Failed(_)) {
+            self.spawner_fails += 1;
         }
         match status {
             Status::Failed(_) => self.fails += 1,

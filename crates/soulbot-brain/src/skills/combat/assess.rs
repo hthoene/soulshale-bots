@@ -226,8 +226,14 @@ pub fn one_at_a_time(ctx: &Ctx<'_>) -> Odds {
 fn estimate(ctx: &Ctx<'_>, single_file: bool, here: bool, extra: Option<i32>) -> Odds {
     let w = ctx.world;
     let me = ctx.body.pos;
+    let eye = ctx.body.eye();
     let mobs = w.nearby_entities(16.0, |e| {
-        is_threat(e, w, ctx.tick)
+        // A shooter behind a wall cannot hit the bot (it comes out first, and is judged
+        // then): waiting for it in cover would never end.
+        let hidden = matches!(tactics::style(e.name()), Style::Ranged)
+            && e.dist_sq(me) > 6.25
+            && !super::line_clear(w, eye, e.center());
+        (is_threat(e, w, ctx.tick) && !hidden)
             || (e.name() == "creeper" && e.dist_sq(me) < 100.0)
             || Some(e.id) == extra
     });

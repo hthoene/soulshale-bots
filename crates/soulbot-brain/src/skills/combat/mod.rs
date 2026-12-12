@@ -339,7 +339,7 @@ fn pillar_height(ctx: &Ctx<'_>) -> Option<i32> {
 }
 
 /// Whether nothing solid is between `from` and `to` (half-block steps).
-fn line_clear(world: &World, from: [f64; 3], to: [f64; 3]) -> bool {
+pub fn line_clear(world: &World, from: [f64; 3], to: [f64; 3]) -> bool {
     let d = [to[0] - from[0], to[1] - from[1], to[2] - from[2]];
     let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
     #[allow(

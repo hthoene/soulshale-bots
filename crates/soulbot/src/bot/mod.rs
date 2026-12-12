@@ -735,7 +735,13 @@ impl Bot {
             self.body.pos,
             &mut self.world.attack_sounds,
         );
-        if !self.world.player.dead {
+        // Like the Vanilla client, the body does not move while the chunk it stands in has
+        // not arrived (after a teleport): it would fall through blocks it does not know yet.
+        let p = self.body.pos;
+        let loaded = self
+            .world
+            .is_loaded(soulbot_net::floor_i32(p[0]), soulbot_net::floor_i32(p[2]));
+        if !self.world.player.dead && loaded {
             let data = Arc::clone(&self.shared.data);
             self.body.tick(&out.controls, &self.world, &data);
         }

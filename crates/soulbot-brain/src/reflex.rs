@@ -509,8 +509,12 @@ impl Reflexes {
             if d2 <= 9.0 {
                 return true;
             }
+            // A shooter is met from afar only when it can see the bot (one behind a wall
+            // cannot shoot it, and turning to it would only break off the work).
+            let shooter =
+                far && d2 <= 256.0 && crate::skills::line_clear(w, ctx.body.eye(), e.center());
             // Shut in, only what is at the bot is fought: the rest cannot get in.
-            !self.shut_in(ctx) && (busy || early || d2 <= 36.0 || (far && d2 <= 256.0))
+            !self.shut_in(ctx) && (busy || early || d2 <= 36.0 || shooter)
         };
         let (id, outrun) = w
             .nearby_entities(16.0, |e| {
