@@ -128,6 +128,8 @@ pub struct Output {
     /// Places the bot could not get to (an item no path leads to): left alone for a while
     /// like the blocks of failed steps ([`Ctx::avoid`]).
     pub unreachable: Vec<BlockPos>,
+    /// The block the bot is breaking this tick (the client's arm swings while it does).
+    pub digging: Option<BlockPos>,
 }
 
 impl Output {
@@ -517,6 +519,53 @@ impl Brain {
         }
     }
 
+    /// Drops what runs (a reflex, a direct action, the goal's step) because the bot repeats
+    /// an action without any effect (hits that do not hurt, a block that does not break): a
+    /// player would stop and do something else. The step counts as failed and its target is
+    /// left alone for a while, so the goal plans another way.
+    pub fn abort_step(&mut self, ctx: &mut Ctx<'_>, why: &str) {
+        if let Some((kind, mut s)) = self.reflex.take() {
+            s.cancel(ctx);
+            ctx.out
+                .decide(format!("reflex {} failed: {why}", kind.name()));
+        }
+        self.cancel_direct(ctx, why);
+        if let Some(mut s) = self.skill.take() {
+            s.cancel(ctx);
+            let name = s.name();
+            if self.upkeep.take().is_some_and(|u| u == name) {
+                ctx.out.note(format!("{name} failed: {why}"));
+                self.upkeep_at = ctx.tick + 1200;
+                return;
+            }
+            self.step_failed(&name, why, s.target(), s.target_mob(), ctx);
+            if !std::mem::take(&mut self.recovering) {
+                self.goal.finished(&name, &Status::Failed(why.to_owned()));
+            }
+        }
+    }
+
+    /// Bookkeeping of a failed step: logged, counted, its block or mob avoided for a while.
+    fn step_failed(
+        &mut self,
+        name: &str,
+        why: &str,
+        target: Option<BlockPos>,
+        mob: Option<i32>,
+        ctx: &mut Ctx<'_>,
+    ) {
+        ctx.out.decide(format!("{name} failed: {why}"));
+        self.failures += 1;
+        if let Some(p) = target {
+            self.avoid.retain(|&(q, _)| q != p);
+            self.avoid.push((p, ctx.tick + AVOID_TICKS));
+        }
+        if let Some(id) = mob {
+            self.avoid_mobs.retain(|&(q, _)| q != id);
+            self.avoid_mobs.push((id, ctx.tick + AVOID_TICKS));
+        }
+    }
+
     fn finish_direct(&mut self, d: &Direct, status: Status, tick: u64) {
         self.finished.push(DirectResult {
             action: d.skill.name(),
@@ -664,16 +713,8 @@ impl Brain {
                 return;
             }
             if let Status::Failed(why) = &status {
-                ctx.out.decide(format!("{name} failed: {why}"));
-                self.failures += 1;
-                if let Some(p) = skill.target() {
-                    self.avoid.retain(|&(q, _)| q != p);
-                    self.avoid.push((p, ctx.tick + AVOID_TICKS));
-                }
-                if let Some(id) = skill.target_mob() {
-                    self.avoid_mobs.retain(|&(q, _)| q != id);
-                    self.avoid_mobs.push((id, ctx.tick + AVOID_TICKS));
-                }
+                let (target, mob) = (skill.target(), skill.target_mob());
+                self.step_failed(&name, why, target, mob, ctx);
             } else {
                 // Only failures without a success in between end the goal, so long-lived
                 // bots (explore, chat) are not stopped by failures spread over hours.

@@ -676,6 +676,7 @@ impl Skill for Shelter {
                     let below = feet.offset(0, -1, 0);
                     let d = self.dig.get_or_insert_with(|| Digger::new(below));
                     if d.pos() != below {
+                        d.abort(ctx);
                         *d = Digger::new(below);
                     }
                     if let Status::Failed(e) = d.tick(ctx) {
@@ -684,7 +685,9 @@ impl Skill for Shelter {
                 }
                 return Status::Running;
             }
-            self.dig = None;
+            if let Some(d) = self.dig.take() {
+                d.abort(ctx);
+            }
             let lid = top.offset(0, -1, 0);
             let Some(block) = util::cheapest_scaffold(ctx.world, ctx.keep) else {
                 return Status::Failed("nothing to close the shelter with".to_owned());

@@ -122,7 +122,22 @@ impl Digger {
         Status::Running
     }
 
+    /// One tick of digging. A dig that fails after it started is aborted (the client sends
+    /// the abort whenever it stops breaking a block), and while the block is being broken
+    /// the output says so: the arm swings only then.
     pub fn tick(&mut self, ctx: &mut Ctx<'_>) -> Status {
+        let status = self.step(ctx);
+        match status {
+            Status::Failed(_) => self.abort(ctx),
+            Status::Running if self.started && self.finished_at.is_none() => {
+                ctx.out.digging = Some(self.pos);
+            }
+            _ => {}
+        }
+        status
+    }
+
+    fn step(&mut self, ctx: &mut Ctx<'_>) -> Status {
         self.ticks += 1;
         let Some(state) = ctx.world.state(self.pos) else {
             return Status::Failed("block not loaded".to_owned());
@@ -158,7 +173,6 @@ impl Digger {
         // Only what the view ray hits first can be dug, as in the client.
         let Some(hit) = self.view(ctx) else {
             if self.started {
-                self.abort(ctx);
                 return Status::Failed(format!("{} went out of view", self.pos));
             }
             return self.clear_view(ctx);
@@ -197,11 +211,6 @@ impl Digger {
         {
             // The tool broke: stop instead of digging on by hand for nothing; the goal
             // plans again (a spare or a new tool).
-            ctx.out.act(Action::Dig {
-                action: DigAction::Abort,
-                pos: self.pos,
-                face: self.face,
-            });
             return Status::Failed(format!(
                 "{} broke",
                 soulbot_data::item_name(self.started_with)
