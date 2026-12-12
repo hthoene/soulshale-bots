@@ -452,3 +452,59 @@ fn a_recipe_is_only_started_when_every_ingredient_has_a_way() {
     });
     assert!(matches!(bowl, Next::Do(_)), "{bowl:?}");
 }
+
+#[test]
+fn a_dig_that_fails_after_it_started_is_aborted_and_the_arm_stops() {
+    // Stone dug by hand, then the bot is knocked out of reach: the dig must end with an
+    // abort, and the output no longer says it digs (else the arm swings on forever).
+    let target = BlockPos::new(0, 65, 2);
+    let mut blocks = ground(64);
+    blocks.push((target, "stone"));
+    let mut w = air_world(&blocks);
+    let near = body_at(&mut w, [0.5, 65.0, 0.5]);
+    let far = Body {
+        pos: [0.5, 65.0, -6.5],
+        on_ground: true,
+        ..Body::default()
+    };
+    let data = Arc::clone(&w.data);
+    let mut rng = Rng::new(1);
+    let mut d = Digger::new(target);
+    let mut tick = |d: &mut Digger, body: &Body, tick: u64| {
+        let mut out = Output::default();
+        let mut ctx = Ctx {
+            world: &w,
+            body,
+            data: &data,
+            rng: &mut rng,
+            tick,
+            out: &mut out,
+            keep: &[],
+            avoid: &[],
+            avoid_mobs: &[],
+            head: None,
+        };
+        let status = d.tick(&mut ctx);
+        (status, out)
+    };
+    let mut t = 1;
+    while !d.started() {
+        assert!(t < 40, "the dig never started");
+        assert_eq!(tick(&mut d, &near, t).0, Status::Running);
+        t += 1;
+    }
+    let (status, out) = tick(&mut d, &near, t);
+    assert_eq!(status, Status::Running);
+    assert_eq!(out.digging, Some(target), "the arm swings while it digs");
+    let (status, out) = tick(&mut d, &far, t + 1);
+    assert!(matches!(status, Status::Failed(_)), "{status:?}");
+    assert_eq!(out.digging, None);
+    assert!(out.actions.iter().any(|a| matches!(
+        a,
+        crate::Action::Dig {
+            action: soulbot_net::out::DigAction::Abort,
+            pos,
+            ..
+        } if *pos == target
+    )));
+}

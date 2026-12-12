@@ -8,7 +8,6 @@ use std::collections::VecDeque;
 
 use soulbot_brain::{Action, Output};
 use soulbot_net::BlockPos;
-use soulbot_net::out::DigAction;
 use soulbot_physics::Body;
 use soulbot_trace::Rng;
 use soulbot_world::{BlockView, World};
@@ -77,7 +76,6 @@ pub(super) struct Human {
     last_look: u64,
     straight: u32,
     last_yaw: f32,
-    digging: Option<BlockPos>,
     chat: VecDeque<(u64, Action)>,
     last_due: u64,
 }
@@ -100,7 +98,6 @@ impl Human {
             last_look: 0,
             straight: 0,
             last_yaw: 0.0,
-            digging: None,
             chat: VecDeque::new(),
             last_due: 0,
         }
@@ -134,19 +131,9 @@ impl Human {
         if placing && body.on_ground && at_edge(world, body) {
             out.controls.sneak = true;
         }
-        for a in &out.actions {
-            if let Action::Dig { action, pos, .. } = a {
-                self.digging = (*action == DigAction::Start).then_some(*pos);
-            }
-        }
-        if let Some(p) = self.digging
-            && world
-                .state(p)
-                .is_none_or(|s| s.is_air() || s.collision_shape().is_empty())
-        {
-            self.digging = None;
-        }
-        self.digging.is_some() && tick.is_multiple_of(SWING_EVERY)
+        // Only while the brain breaks a block this very tick: a dig that ended in any way
+        // (done, failed, dropped by its skill) stops the arm at once.
+        out.digging.is_some() && tick.is_multiple_of(SWING_EVERY)
     }
 
     /// Chat the brain sends goes out a little later, in order, as if typed.

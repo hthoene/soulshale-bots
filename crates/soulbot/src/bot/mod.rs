@@ -13,6 +13,7 @@ mod human;
 pub mod perceive;
 mod progress;
 mod report;
+mod stall;
 pub mod wait;
 
 use std::collections::VecDeque;
@@ -197,6 +198,10 @@ struct Bot {
     progress: Option<progress::ProgressFile>,
     /// The server's judgement of the bot's hits.
     hits: hits::HitAudit,
+    /// The guard against an action repeated without effect, and the hang it found (the
+    /// running step is dropped next tick).
+    stall: stall::Stall,
+    stalled: Option<String>,
 }
 
 /// Runs a bot until it is stopped, disconnected or reaches `max_ticks`.
@@ -349,6 +354,8 @@ impl Bot {
             settle: SETTLE_TICKS,
             progress,
             hits: hits::HitAudit::default(),
+            stall: stall::Stall::default(),
+            stalled: None,
         })
     }
 
@@ -691,7 +698,14 @@ impl Bot {
                 avoid_mobs: &[],
                 head: self.human.as_ref().and_then(|h| h.shown()),
             };
+            if let Some(why) = self.stalled.take() {
+                self.brain.abort_step(&mut ctx, &why);
+            }
             self.brain.tick(&mut ctx);
+        }
+        if let Some(hang) = self.stall.check(&out, &self.world, self.tick) {
+            self.log("hang", hang.clone());
+            self.stalled = Some(hang);
         }
         let swing = match self.human.as_mut() {
             Some(h) => h.shape(&mut out, &self.body, &self.world, self.tick),

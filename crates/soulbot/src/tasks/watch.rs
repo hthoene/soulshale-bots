@@ -1,7 +1,8 @@
 //! Stuck detection: is the bot still getting somewhere with its task? It watches the bot's
 //! position, inventory, health, reflexes and decisions and names the first sign of a hang:
 //! no progress for minutes, the same step failing again and again, a health spiral (low
-//! health while fleeing and fighting by turns), repeated deaths.
+//! health while fleeing and fighting by turns), repeated deaths, an action repeated without
+//! any effect (the bot reports that one itself and drops the step).
 
 use std::collections::VecDeque;
 
@@ -31,7 +32,8 @@ const KEEP: usize = 40;
 /// A sign of a hang.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Stuck {
-    /// `no_progress`, `repeated_failure`, `path_failure`, `loop`, `health_spiral`, `deaths`.
+    /// `no_progress`, `repeated_failure`, `path_failure`, `loop`, `health_spiral`, `deaths`,
+    /// `action_loop`.
     pub cause: &'static str,
     pub detail: String,
 }
@@ -57,6 +59,8 @@ pub struct Watch {
     events: VecDeque<(u64, String, String)>,
     pub deaths: u32,
     now: u64,
+    /// The bot's last report of an action repeated without effect, not yet a sign.
+    hang: Option<String>,
 }
 
 /// A decision text without its parenthesised parts (node counts, ticks), so the same step on
@@ -89,8 +93,10 @@ impl Watch {
 
     /// A log event of the bot.
     pub fn event(&mut self, kind: &str, text: &str) {
-        if kind == "death" {
-            self.deaths += 1;
+        match kind {
+            "death" => self.deaths += 1,
+            "hang" => self.hang = Some(text.to_owned()),
+            _ => {}
         }
         self.events
             .push_back((self.now, kind.to_owned(), text.to_owned()));
@@ -129,6 +135,12 @@ impl Watch {
         if resting {
             // Sitting out the night in a shelter or a bed is progress of its own.
             self.changed_at = now;
+        }
+        if let Some(detail) = self.hang.take() {
+            return Some(Stuck {
+                cause: "action_loop",
+                detail,
+            });
         }
         if self.deaths >= DEATHS {
             return Some(Stuck {
@@ -218,4 +230,26 @@ impl Watch {
 
 fn dist(a: [f64; 3], b: [f64; 3]) -> f64 {
     ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Sample, Watch};
+
+    #[test]
+    fn a_hang_the_bot_reports_is_an_action_loop() {
+        let mut w = Watch::default();
+        let s = Sample {
+            ticks: 100,
+            pos: Some([0.0, 64.0, 0.0]),
+            health: 20.0,
+            ..Sample::default()
+        };
+        assert_eq!(w.sample(&s), None);
+        w.event("hang", "10 attacks on cod 5 in 6 s without a damage event");
+        let st = w.sample(&s).expect("a sign of a hang");
+        assert_eq!(st.cause, "action_loop");
+        assert!(st.detail.starts_with("10 attacks"));
+        assert_eq!(w.sample(&s), None, "reported once");
+    }
 }

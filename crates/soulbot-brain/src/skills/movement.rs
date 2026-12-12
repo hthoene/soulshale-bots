@@ -354,7 +354,9 @@ impl Skill for GoTo {
                 .state(b)
                 .is_some_and(|s| !passable(s) && s.fluid_state().is_empty())
             {
-                self.digger = Some(Digger::new(b));
+                if let Some(d) = self.digger.replace(Digger::new(b)) {
+                    d.abort(ctx);
+                }
                 return Status::Running;
             }
         }
