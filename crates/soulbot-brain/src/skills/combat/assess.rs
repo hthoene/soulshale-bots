@@ -121,6 +121,11 @@ fn mob_health(e: &Entity) -> f64 {
     )
 }
 
+/// Worn armour points.
+pub fn worn_armor(world: &World) -> f64 {
+    armor(world).0
+}
+
 /// Worn armour points and toughness.
 fn armor(world: &World) -> (f64, f64) {
     use soulbot_data::tables::registry::ATTRIBUTE;

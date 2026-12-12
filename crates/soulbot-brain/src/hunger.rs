@@ -47,6 +47,39 @@ pub fn needs_food(ctx: &Ctx<'_>) -> bool {
     !p.dead && p.game_mode % 2 == 0 && (p.food <= HUNGRY || hurt) && food_points(ctx) == 0
 }
 
+/// Below this many food points carried a bot tops its reserve up by day, before hunger
+/// stops its natural regeneration (one cooked steak is 8).
+pub const RESERVE_LOW: u32 = 8;
+/// The food points a bot keeps in reserve: three or four cooked meals.
+pub const RESERVE: u32 = 24;
+/// Ticks a reserve run may take before the bot goes back to its work (two minutes).
+const RESERVE_TICKS: u64 = 2400;
+
+/// Daylight, alive, in survival, not swimming, and the food carried runs low: time to get more before
+/// it is needed (hunger in the night, or at a food bar below 18 that stops the healing).
+pub fn wants_reserve(ctx: &Ctx<'_>) -> bool {
+    let p = &ctx.world.player;
+    !p.dead
+        && p.game_mode % 2 == 0
+        && !ctx.body.in_water
+        && !crate::night::dark_hours(ctx.world)
+        && food_points(ctx) < RESERVE_LOW
+}
+
+/// What raw food carried in the inventory cooks into: the better safe food of a cooking
+/// recipe that takes it.
+pub fn cooked_form(data: &GameData, item: u16) -> Option<u16> {
+    let raw = util::safe_food_value(item);
+    data.recipes
+        .iter()
+        .filter(|r| match &r.kind {
+            soulbot_data::RecipeKind::Cooking { input, .. } => input.0.contains(&item),
+            _ => false,
+        })
+        .map(|r| r.result)
+        .find(|&r| util::safe_food_value(r) > raw)
+}
+
 /// Safe, everyday foods, best first (nutrition plus saturation).
 fn candidates(data: &GameData) -> Vec<u16> {
     let precious = data.item_tags.get("minecraft:beacon_payment_items");
@@ -104,6 +137,10 @@ pub struct GetFood {
     unreachable: Vec<(u16, u64)>,
     /// Steps that failed in a row.
     in_row: u32,
+    /// A reserve run (see [`GetFood::reserve`]): cooks what it carries raw, and ends after
+    /// [`RESERVE_TICKS`] whatever it got.
+    reserve: bool,
+    started: Option<u64>,
 }
 
 impl GetFood {
@@ -113,7 +150,43 @@ impl GetFood {
             foods: None,
             unreachable: Vec::new(),
             in_row: 0,
+            reserve: false,
+            started: None,
         }
+    }
+
+    /// Tops the food carried up to [`RESERVE`] points, raw meat and fish cooked first.
+    pub fn reserve() -> Self {
+        Self {
+            reserve: true,
+            ..Self::new(RESERVE)
+        }
+    }
+
+    /// A step that cooks raw food the bot carries (a furnace nearby, or one it makes), if
+    /// there is one.
+    fn cook(&mut self, ctx: &Ctx<'_>) -> Option<Box<dyn crate::Skill>> {
+        let inv = &ctx.world.inventory;
+        let raw: Vec<u16> = inv
+            .storage_slots()
+            .map(|s| inv.get(s).item)
+            .filter(|&i| i != 0 && util::safe_food_value(i) > 0)
+            .collect();
+        for item in raw {
+            let Some(cooked) = cooked_form(ctx.data, item) else {
+                continue;
+            };
+            if self.unreachable.iter().any(|(i, _)| *i == cooked) {
+                continue;
+            }
+            let count = inv.count(cooked) + inv.count(item);
+            match planner::probe(ctx, cooked, count) {
+                Next::Do(step) => return Some(step),
+                Next::Have => {}
+                Next::Impossible(_) => self.unreachable.push((cooked, ctx.tick + RETRY_TICKS)),
+            }
+        }
+        None
     }
 }
 
@@ -123,10 +196,25 @@ impl Goal for GetFood {
     }
 
     fn name(&self) -> String {
-        format!("get food ({} points)", self.points)
+        if self.reserve {
+            format!("food reserve ({} points)", self.points)
+        } else {
+            format!("get food ({} points)", self.points)
+        }
     }
 
     fn next(&mut self, ctx: &mut Ctx<'_>) -> Plan {
+        let started = *self.started.get_or_insert(ctx.tick);
+        if self.reserve {
+            if ctx.tick > started + RESERVE_TICKS {
+                return Plan::Done;
+            }
+            self.unreachable.retain(|(_, until)| ctx.tick < *until);
+            if let Some(step) = self.cook(ctx) {
+                ctx.out.note(format!("food reserve: {}", step.name()));
+                return Plan::Skill(step);
+            }
+        }
         let have = food_points(ctx);
         if have >= self.points {
             return Plan::Done;

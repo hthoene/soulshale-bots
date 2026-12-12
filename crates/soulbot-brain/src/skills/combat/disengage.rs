@@ -519,6 +519,8 @@ pub struct Shelter {
     quiet: u32,
     waited: u32,
     started: u64,
+    /// Dug in for the night: waits for the morning, not only for the danger to pass.
+    until_day: bool,
 }
 
 /// How deep the shelter goes (the closing block sits in the ground, held by its walls).
@@ -541,6 +543,15 @@ impl Shelter {
             quiet: 0,
             waited: 0,
             started: 0,
+            until_day: false,
+        }
+    }
+
+    /// Digs in for the night (see [`crate::night`]): the hole stays closed until dawn.
+    pub fn for_night() -> Self {
+        Self {
+            until_day: true,
+            ..Self::new()
         }
     }
 
@@ -687,6 +698,8 @@ impl Skill for Shelter {
     fn name(&self) -> String {
         if self.out.is_some() {
             "shelter: climbing out".to_owned()
+        } else if self.until_day && self.closed {
+            "shelter: waiting for the morning".to_owned()
         } else if self.closed && !self.sealed {
             "shelter: sealing".to_owned()
         } else if self.closed {
@@ -819,7 +832,13 @@ impl Skill for Shelter {
             || (!night && ctx.world.nearby_entities(32.0, danger).is_empty());
         // Waiting long only ends by day (out into the night weak is what the shelter avoids).
         let waited = ctx.tick > self.started + if night { 24_000 } else { 12_000 };
-        if (self.quiet > 100 && ready) || day || waited {
+        let morning = !crate::night::dark_hours(ctx.world);
+        let over = if self.until_day {
+            morning && (threats == 0 || waited)
+        } else {
+            (self.quiet > 100 && ready) || day || waited
+        };
+        if over {
             if self.hold {
                 return Status::Done;
             }
