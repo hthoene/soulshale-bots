@@ -743,3 +743,58 @@ fn a_goal_without_progress_tries_another_place_then_gives_up() {
         s => panic!("{s:?}"),
     }
 }
+
+/// A way that swims on purpose and never ends (a long swim to the shore).
+#[derive(Debug)]
+struct Swim;
+
+impl Skill for Swim {
+    fn name(&self) -> String {
+        "swim".to_owned()
+    }
+
+    fn tick(&mut self, _ctx: &mut Ctx<'_>) -> Status {
+        Status::Running
+    }
+
+    fn holds_breath(&self) -> bool {
+        true
+    }
+}
+
+#[derive(Debug)]
+struct SwimGoal;
+
+impl crate::Goal for SwimGoal {
+    fn name(&self) -> String {
+        "swim".to_owned()
+    }
+
+    fn next(&mut self, _ctx: &mut Ctx<'_>) -> crate::Plan {
+        crate::Plan::Skill(Box::new(Swim))
+    }
+}
+
+#[test]
+fn a_swim_dips_under_without_restarting_but_surfaces_before_the_air_runs_out() {
+    // Before, every dip under water dropped the way to the shore and planned it again (an
+    // exploration every two seconds); the server's air value never came down (none sent).
+    let mut w = air_world(&ground(60));
+    let mut body = body_at(&mut w, [0.5, 61.0, 0.5]);
+    let mut brain = crate::Brain::new(Box::new(SwimGoal));
+    // The swim starts at the surface, then the head dips under.
+    brain_tick(&mut brain, &w, &body, 1);
+    body.in_water = true;
+    body.eyes_in_water = true;
+    let mut surfaced = None;
+    for t in 2..=260 {
+        let out = brain_tick(&mut brain, &w, &body, t);
+        if out.decisions.iter().any(|d| d.starts_with("reflex air")) {
+            surfaced = Some(t);
+            break;
+        }
+    }
+    let t = surfaced.expect("surfaces in time");
+    let used = soulbot_world::MAX_AIR - crate::LOW_AIR;
+    assert!((u64::try_from(used).unwrap()..=212).contains(&t), "{t}");
+}

@@ -379,6 +379,10 @@ pub struct Brain {
     relocating: bool,
     /// When the next recovery at low health may start (after one gave up).
     recover_rest: u64,
+    /// The bot's own count of its breath (one tick of air per tick with the eyes under
+    /// water, four back per tick above, like Vanilla without Respiration): the server's air
+    /// value may come late or not at all, this one never does.
+    breath: i32,
 }
 
 impl Brain {
@@ -410,6 +414,7 @@ impl Brain {
             progress: progress::Progress::default(),
             relocating: false,
             recover_rest: 0,
+            breath: soulbot_world::MAX_AIR,
         }
     }
 
@@ -622,7 +627,17 @@ impl Brain {
         std::mem::take(&mut self.finished)
     }
 
+    /// Ticks of breath left: the less of the server's air value and the bot's own count.
+    pub fn air(&self, world: &World) -> i32 {
+        self.breath.min(world.player.air)
+    }
+
     pub fn tick(&mut self, ctx: &mut Ctx<'_>) {
+        self.breath = if ctx.body.eyes_in_water {
+            self.breath - 1
+        } else {
+            (self.breath + 4).min(soulbot_world::MAX_AIR)
+        };
         if ctx.tick >= self.keep_at {
             self.keep = self.goal.keeps(ctx.data);
             self.keep.sort_unstable();
@@ -884,7 +899,7 @@ impl Brain {
         // A dive surfaces by itself, but never on its last breath (a dive that lost track
         // of time, or one resumed after a restart with the air already used).
         let diving =
-            self.skill.as_ref().is_some_and(|s| s.holds_breath()) && ctx.world.player.air > LOW_AIR;
+            self.skill.as_ref().is_some_and(|s| s.holds_breath()) && self.air(ctx.world) > LOW_AIR;
         let want = want.filter(|w| !(diving && w.kind() == reflex::Kind::Surface));
         match (&mut self.reflex, want) {
             (Some((kind, _)), Some(w)) if *kind == w.kind() => {}

@@ -408,6 +408,12 @@ impl Skill for GoTo {
         self.digger.as_ref().is_some_and(Digger::started)
     }
 
+    /// A planned way swims on purpose (out of a lake, across a creek): dipping under on the
+    /// way is no reason to drop it (the brain still surfaces when the air runs low).
+    fn holds_breath(&self) -> bool {
+        self.path.is_some()
+    }
+
     fn cancel(&mut self, ctx: &mut Ctx<'_>) {
         if let Some(d) = self.digger.take() {
             d.abort(ctx);
@@ -644,6 +650,10 @@ impl Skill for Explore {
 
     fn busy(&self) -> bool {
         self.walk.as_ref().is_some_and(GoTo::busy)
+    }
+
+    fn holds_breath(&self) -> bool {
+        self.walk.as_ref().is_some_and(GoTo::holds_breath)
     }
 
     fn cancel(&mut self, ctx: &mut Ctx<'_>) {
