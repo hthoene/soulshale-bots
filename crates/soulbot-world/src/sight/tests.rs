@@ -102,3 +102,15 @@ fn look(from: [f64; 3], to: [f64; 3]) -> (f32, f32) {
         (-d[1]).atan2(h).to_degrees() as f32,
     )
 }
+
+#[test]
+fn a_block_around_the_eyes_is_in_view() {
+    // Gravel fallen onto the head: every ray hits it at once, so it can be dug.
+    let head = BlockPos::new(0, 1, 0);
+    let mut w = Test(HashMap::new());
+    w.0.insert(head, state("gravel"));
+    let h = aim_block(&w, EYE, head, None, BLOCK_REACH).unwrap();
+    assert_eq!(h.pos, head);
+    assert!(h.dist < 0.01, "{}", h.dist);
+    assert_eq!(clip(&w, EYE, h.point).map(|c| c.pos), Some(head));
+}

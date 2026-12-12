@@ -230,6 +230,14 @@ pub fn aim_block(
     face: Option<Face>,
     reach: f64,
 ) -> Option<Hit> {
+    if face.is_none()
+        && let Some(h) = clip_block(world, pos, eye, [0.0, -reach, 0.0])
+        && h.dist < 0.01
+    {
+        // The eyes are inside the block (bamboo grown into the head, sand fallen onto it):
+        // every ray hits it at once, as `VoxelShape.clip` reports.
+        return Some(h);
+    }
     let shape = world.state(pos)?.outline_shape();
     let o = [f64::from(pos.x), f64::from(pos.y), f64::from(pos.z)];
     let mut faces = Vec::with_capacity(shape.len() * 3);
