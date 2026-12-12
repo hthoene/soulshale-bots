@@ -203,7 +203,7 @@ collect() {
 # per queued recording goes to recordings.jsonl.
 cmd_submit() {
     [ -n "$SUBMIT_URL" ] && [ -r "$SUBMIT_TOKEN" ] || return 0
-    local d line mark
+    local d line mark failed=0
     for d in "$OUT"/pending/*/; do
         d=${d%/}
         [ -d "$d" ] || continue
@@ -214,9 +214,38 @@ cmd_submit() {
             log "$mark: $(basename "$d") queued as ${line##* }"
             rm -rf "$d"
         else
-            log "$mark: $(basename "$d") stays pending"
+            log "FAILED: $mark: $(basename "$d") stays pending (the replay queue did not take it)"
+            failed=1
         fi
     done
+    return $failed
+}
+
+# Whether the last scenario of results.jsonl was set up and, when it can be replayed, left a
+# play session in pending/; prints what went wrong otherwise.
+played() { # scenario name
+    python3 -I - "$OUT/results.jsonl" "$OUT/pending" "$1" <<'PY'
+import json, os, sys
+results, pending, name = sys.argv[1:]
+last = None
+for line in open(results):
+    r = json.loads(line)
+    if r.get("scenario") == name:
+        last = r
+if last is None:
+    sys.exit("no result line")
+if last.get("result") == "setup_failed":
+    sys.exit("setup failed: " + str(last.get("reason")))
+if last.get("replay"):
+    def marked(d):
+        try:
+            meta = json.load(open(os.path.join(pending, d, "meta.json")))
+        except OSError:
+            return False
+        return any(m.get("note") == "scenario:" + name for m in meta.get("marks") or [])
+    if not any(marked(d) for d in os.listdir(pending)):
+        sys.exit("no finished play session recorded")
+PY
 }
 
 cmd_run() {
@@ -230,15 +259,28 @@ cmd_run() {
         files=("$BASE"/scenarios/*.toml)
     fi
     collect
+    local failed=() name why
     for f in "${files[@]}"; do
-        log "scenario $(basename "$f" .toml)"
-        runuser -u "$USER_NAME" -- "$SOULBOT" scenario --server "127.0.0.1:$PORT" \
-            --prefix "$PREFIX" --out "$OUT/results.jsonl" "$f" || log "$f: runner failed"
+        name=$(basename "$f" .toml)
+        log "scenario $name"
+        if ! runuser -u "$USER_NAME" -- "$SOULBOT" scenario --server "127.0.0.1:$PORT" \
+            --prefix "$PREFIX" --out "$OUT/results.jsonl" "$f"; then
+            failed+=("$name: the runner failed")
+            continue
+        fi
         collect
+        why=$(played "$name" 2>&1) || failed+=("$name: $why")
     done
     # Only now: the replay of a queued session freezes this slice (the replay worker comes
     # first), which would stop the scenarios still to play.
-    cmd_submit
+    cmd_submit || failed+=("recordings not queued (see above)")
+    # A scenario that could not be set up or recorded fails the unit (systemctl --failed); the
+    # bots' own goal results are in results.jsonl, the replays' differences on the comparison
+    # page.
+    if [ ${#failed[@]} -gt 0 ]; then
+        for why in "${failed[@]}"; do log "FAILED: $why"; done
+        exit 1
+    fi
 }
 
 cmd_status() {
