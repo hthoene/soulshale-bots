@@ -14,7 +14,7 @@ use soulbot_path::Goal as PathGoal;
 use crate::planner::{self, Next};
 use crate::skills::{
     ChestTransfer, Enchant, Explore, Farm, Fight, Fish, Follow, GoTo, MineBlock, Place, Sleep,
-    Trade, UsePortal, Wait, assess, fights_back, is_threat,
+    UsePortal, Wait, assess, fights_back, is_threat,
 };
 use crate::{Ctx, Goal, Plan, Skill, Status};
 
@@ -84,12 +84,17 @@ impl Default for GoalRegistry {
                 count_param(v),
             )))
         });
-        r.register("kill", "Kill entities: {entity, count}.", |v| {
-            Ok(Box::new(Kill::new(
-                entity_param(v, "entity")?,
-                count_param(v),
-            )))
-        });
+        r.register(
+            "kill",
+            "Kill entities: {entity, count} (the ender dragon: see dragon).",
+            |v| {
+                let kind = entity_param(v, "entity")?;
+                if soulbot_data::entity_name(kind) == "ender_dragon" {
+                    return Ok(Box::new(crate::dragon::DragonGoal::new(count_param(v))));
+                }
+                Ok(Box::new(Kill::new(kind, count_param(v))))
+            },
+        );
         r.register("farm", "Harvest and replant ripe crops: {radius}.", |v| {
             let radius =
                 i32::try_from(v.get("radius").and_then(Value::as_i64).unwrap_or(16)).unwrap_or(16);
@@ -104,14 +109,12 @@ impl Default for GoalRegistry {
         );
         r.register(
             "trade",
-            "Buy items from villagers: {item, count}; asks one villager after the other (nearest first) until one sells it.",
+            "Buy items from villagers: {item, count}; goes to the villager whose offers (seen on its trade screen) or profession sell it, paying with what the bot carries.",
             |v| {
-                Ok(Box::new(TradeGoal {
-                    item: item_param(v, "item")?,
-                    count: count_param(v),
-                    tried: 0,
-                    asked: Vec::new(),
-                }))
+                Ok(Box::new(crate::trading::TradeGoal::new(
+                    item_param(v, "item")?,
+                    count_param(v),
+                )))
             },
         );
         r.register("breed", "Breed two animals until a young one comes: {entity?} (default: the kind with the most animals around); gets their food first.", |v| {
@@ -136,6 +139,7 @@ impl Default for GoalRegistry {
         crate::nether::register(&mut r);
         crate::stronghold::register(&mut r);
         crate::end_portal::register(&mut r);
+        crate::dragon::register(&mut r);
         r.register(
             "unstuck",
             "Get out of a hole, pit or enclosed space (dig a staircase or pillar up, step away).",
@@ -896,64 +900,6 @@ impl Goal for Build {
         if let [x, y, z] = c[..] {
             self.origin = Some(BlockPos::new(x, y, z));
             self.planned = false;
-        }
-    }
-}
-
-/// Buy from the nearest villager.
-#[derive(Debug)]
-struct TradeGoal {
-    item: u16,
-    count: u32,
-    /// Walks to find more villagers.
-    tried: u32,
-    /// Villagers asked already (their trades did not do).
-    asked: Vec<i32>,
-}
-
-/// Villagers a trade goal asks before it gives up.
-const TRADE_ASK: usize = 12;
-/// Walks to find more villagers before a trade goal gives up.
-const TRADE_WALKS: u32 = 3;
-
-impl Goal for TradeGoal {
-    fn expects_progress(&self) -> bool {
-        true
-    }
-
-    fn name(&self) -> String {
-        format!(
-            "trade for {} {}",
-            self.count,
-            soulbot_data::item_name(self.item)
-        )
-    }
-
-    fn next(&mut self, ctx: &mut Ctx<'_>) -> Plan {
-        if ctx.world.inventory.count(self.item) >= self.count {
-            return Plan::Done;
-        }
-        if self.asked.len() >= TRADE_ASK || self.tried >= TRADE_WALKS {
-            return Plan::Failed(format!(
-                "none of the {} villagers asked sells it",
-                self.asked.len()
-            ));
-        }
-        let asked = &self.asked;
-        let v = ctx
-            .world
-            .nearby_entities(48.0, |e| {
-                matches!(e.name(), "villager" | "wandering_trader") && !asked.contains(&e.id)
-            })
-            .first()
-            .map(|e| e.id);
-        let have = ctx.world.inventory.count(self.item);
-        if let Some(id) = v {
-            self.asked.push(id);
-            Plan::Skill(Box::new(Trade::new(id, self.item, self.count - have)))
-        } else {
-            self.tried += 1;
-            Plan::Skill(Box::new(Explore::surface(48, 1)))
         }
     }
 }

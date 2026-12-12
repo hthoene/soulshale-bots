@@ -18,7 +18,7 @@ use soulbot_path::Goal as PathGoal;
 use soulbot_world::{BlockView, Entity, World, sight};
 
 pub use disengage::{Disengage, Shelter, WayOut};
-pub use gear::{equip, wants_equip};
+pub use gear::{best_weapon, equip, wants_equip};
 pub use retreat::Retreat;
 use tactics::{REACH, Spacing, Style};
 
@@ -62,7 +62,29 @@ fn hostile_on_sight(e: &Entity) -> bool {
                 | "ghast"
                 | "spider"
                 | "cave_spider"
+                | "ender_dragon"
         )
+}
+
+/// Whether the bot wears a golden armour piece (piglins leave such a player alone).
+pub fn wears_gold(world: &World) -> bool {
+    use soulbot_world::slot;
+    (slot::ARMOR..slot::ARMOR + 4).any(|s| {
+        let n = soulbot_data::item_name(world.inventory.get(s).item);
+        n.starts_with("golden_") && !n.ends_with("apple") && !n.ends_with("carrot")
+    })
+}
+
+/// A neutral mob that is calm towards the bot and must stay so: a piglin while the bot wears
+/// gold (its aggressive flag may be set for a hoglin it hunts), unless it hurt the bot.
+pub fn keep_calm(e: &Entity, world: &World, tick: u64) -> bool {
+    let hurt_by = world
+        .player
+        .attacker
+        .is_some_and(|(id, t)| id == e.id && tick <= t + 200);
+    !hurt_by
+        && ((e.name() == "piglin" && wears_gold(world))
+            || (NEUTRAL.contains(&e.name()) && !e.aggressive && !hostile_on_sight(e)))
 }
 
 /// A monster, or a neutral mob that fights back once attacked.
@@ -77,9 +99,12 @@ pub fn is_threat(e: &Entity, world: &World, tick: u64) -> bool {
         return false;
     }
     let spider_night = matches!(e.name(), "spider" | "cave_spider") && world.is_night();
+    // A piglin's aggressive flag is set for a hoglin it hunts as well: with gold on, only one
+    // that hurt the bot is its enemy.
+    let calm_piglin = e.name() == "piglin" && wears_gold(world);
     hostile_on_sight(e)
         || spider_night
-        || (e.aggressive && NEUTRAL.contains(&e.name()))
+        || (e.aggressive && NEUTRAL.contains(&e.name()) && !calm_piglin)
         || world
             .player
             .attacker
@@ -162,6 +187,8 @@ pub struct Fight {
     /// hit it.
     closest: f64,
     closer_at: u64,
+    /// Fighting a water mob in the water: the breath is held, the body swims to its height.
+    under_water: bool,
 }
 
 impl Fight {
@@ -201,6 +228,7 @@ impl Fight {
             hold: false,
             closest: f64::MAX,
             closer_at: 0,
+            under_water: false,
         }
     }
 
@@ -395,9 +423,16 @@ impl Skill for Fight {
         }
         let target = target.clone();
         let seen = self.see(ctx, &target);
+        self.under_water = ctx.body.in_water && seen.in_water && tactics::aquatic(target.name());
         if !self.defend {
-            if seen.hittable || seen.dist + 0.5 < self.closest || self.closer_at == 0 {
-                self.closest = self.closest.min(seen.dist);
+            // Up to a shulker on its wall the way is also upwards.
+            let d = if target.name() == "shulker" {
+                seen.reach
+            } else {
+                seen.dist
+            };
+            if seen.hittable || d + 0.5 < self.closest || self.closer_at == 0 {
+                self.closest = self.closest.min(d);
                 self.closer_at = ctx.tick;
             } else if ctx.tick > self.closer_at + HUNT_STALL_TICKS {
                 // Behind a fence, across water, up a cliff: a player takes another one.
@@ -419,7 +454,7 @@ impl Skill for Fight {
         if let Some(mut run) = self.evade.take() {
             run.cancel(ctx);
         }
-        if self.deflect(ctx) {
+        if self.deflect(ctx) || self.swat_bullet(ctx) {
             return Status::Running;
         }
         if seen.reach > 4.0 && ctx.tick >= self.gear_until && self.using == Using::Nothing {
@@ -445,6 +480,12 @@ impl Skill for Fight {
         if let Some(mut run) = self.evade.take() {
             run.cancel(ctx);
         }
+    }
+
+    /// Under water after a water mob: the breath is held (the brain still sends the bot up
+    /// on its last breath).
+    fn holds_breath(&self) -> bool {
+        self.under_water
     }
 }
 
@@ -607,6 +648,34 @@ impl Fight {
         true
     }
 
+    /// A shulker's bullet close by: one hit destroys it (no levitation then). True while the
+    /// bot turns to it or hits it.
+    fn swat_bullet(&mut self, ctx: &mut Ctx<'_>) -> bool {
+        let eye = ctx.body.eye();
+        let Some((id, aim)) = ctx
+            .world
+            .nearby_entities(REACH + 1.5, |e| e.name() == "shulker_bullet")
+            .iter()
+            .find_map(|e| {
+                let (min, max) = util::entity_box(e);
+                (tactics::box_distance(eye, min, max) <= REACH)
+                    .then(|| Some((e.id, util::entity_aim(ctx, e)?)))
+                    .flatten()
+            })
+        else {
+            return false;
+        };
+        self.release(ctx);
+        ctx.out.look_at(ctx.body, aim);
+        // Any hit destroys it: no need to wait for the weapon's cooldown, only for the
+        // hand (a click every few ticks, like a player).
+        if ctx.tick >= self.last_attack + 4 && ctx.tick > self.released && ctx.aimed(10.0) {
+            ctx.out.act(Action::Attack(id));
+            self.last_attack = ctx.tick;
+        }
+        true
+    }
+
     /// The bow from a distance; true while it is in use.
     fn bow(&mut self, ctx: &mut Ctx<'_>, target: &Entity, seen: &Seen) -> bool {
         let bow = soulbot_data::item("bow");
@@ -627,6 +696,7 @@ impl Fight {
         let usable = bow.is_some_and(|b| ctx.world.inventory.count(b) > 0)
             && arrows > 0
             && seen.clear
+            && !seen.in_water
             && self.perch.is_none()
             && !self.hold
             && seen.dist < 40.0;
@@ -720,7 +790,10 @@ impl Fight {
         if matches!(self.using, Using::Bow(_)) {
             self.release(ctx);
         }
-        if let Some(w) = gear::best_weapon(ctx.world)
+        // While a built way is in charge, its pickaxe and blocks keep the hand; the weapon
+        // comes out once the target is in a straight line again.
+        if self.walk.is_none()
+            && let Some(w) = gear::best_weapon(ctx.world)
             && util::hold(ctx, |i| i == w) == Held::Pending
         {
             return Status::Running;
@@ -750,14 +823,21 @@ impl Fight {
         }
         let body = ctx.body;
         let crowd = Self::crowded(ctx, target);
+        // A ground hit's sweep would hit a calm neutral mob next to the target (a piglin
+        // turns the whole group on the bot): only hits from a jump, which never sweep.
+        let bystander = Self::bystander(ctx, target);
         // Crits pay off with slow weapons; the hand is better spammed.
-        let can_crit =
-            !perched && !crowd && seen.style != Style::Creeper && util::attack_interval(held) >= 10;
+        let can_crit = !perched
+            && (bystander
+                || (!crowd && seen.style != Style::Creeper && util::attack_interval(held) >= 10));
+        // A closed shulker's shell takes nearly nothing: the hit waits until it opens.
+        let shell_closed = victim == target.id && target.name() == "shulker" && target.peek == 0;
         if ready_in == 0
             && reach <= REACH
             && self.using == Using::Nothing
             && ctx.tick > self.released
             && hittable
+            && !shell_closed
         {
             // Wait for the fall of a jump for a critical hit, unless the target gets away.
             let airborne = !body.on_ground && !body.in_water;
@@ -767,7 +847,8 @@ impl Fight {
                 body.fall_distance,
                 body.sprinting,
             );
-            let wait_crit = can_crit && airborne && !crit && reach < REACH - 0.2;
+            let wait_crit = (can_crit && airborne && !crit && reach < REACH - 0.2)
+                || (bystander && !airborne && Self::sweeps(ctx));
             // Players click a moment after the cooldown is over, once the crosshair is on.
             let reacting = ctx.head.is_some() && {
                 let at = *self.react_at.get_or_insert_with(|| {
@@ -805,6 +886,25 @@ impl Fight {
                 Some((e.id, d, util::entity_aim(ctx, e)?))
             })
             .min_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)))
+    }
+
+    /// A calm neutral mob within a sweep's reach of the target (see [`keep_calm`]).
+    fn bystander(ctx: &Ctx<'_>, target: &Entity) -> bool {
+        ctx.world.entities.values().any(|e| {
+            e.id != target.id
+                && e.is_living()
+                && !e.is_player()
+                && e.dist_sq(target.pos) < 4.0
+                && keep_calm(e, ctx.world, ctx.tick)
+        })
+    }
+
+    /// Whether a hit with the held item from the ground would sweep (a sword).
+    fn sweeps(ctx: &Ctx<'_>) -> bool {
+        soulbot_data::ItemId(ctx.world.inventory.main_hand().item)
+            .info()
+            .name
+            .ends_with("_sword")
     }
 
     /// Two or more other mobs near the target: ground hits, so the sword sweeps.
@@ -879,6 +979,7 @@ impl Fight {
             .map_or(0.0, |t| t.pos[1] - ctx.body.pos[1]);
         let direct = perched
             || seen.dist < 3.0
+            || (self.under_water && seen.clear)
             || (seen.clear
                 && dy.abs() < 1.5
                 && retreat::safe_step(
@@ -892,7 +993,12 @@ impl Fight {
             self.walk = None;
             return true;
         }
-        if seen.in_water && !ctx.body.in_water && seen.style != Style::Ranged {
+        let water_mob = ctx
+            .world
+            .entities
+            .get(&self.target)
+            .is_some_and(|t| tactics::aquatic(t.name()));
+        if seen.in_water && !ctx.body.in_water && seen.style != Style::Ranged && !water_mob {
             // Do not follow into the water: wait at the shore.
             self.walk = None;
             return true;
@@ -902,8 +1008,14 @@ impl Fight {
         };
         let pos = BlockPos::containing(t.pos[0], t.pos[1] + 0.1, t.pos[2]);
         if self.walk.is_none() || ctx.tick >= self.replan_at {
-            self.walk = Some(GoTo::new(PathGoal::Near(pos, 2.0), "target").walk_only());
-            self.replan_at = ctx.tick + 10;
+            // A shulker sits still on its wall: a way is built up to it (pillar, bridge).
+            let walk = GoTo::new(PathGoal::Near(pos, 2.0), "target");
+            self.walk = Some(if t.name() == "shulker" {
+                walk
+            } else {
+                walk.walk_only()
+            });
+            self.replan_at = ctx.tick + if t.name() == "shulker" { 60 } else { 10 };
         }
         if let Some(w) = self.walk.as_mut()
             && w.tick(ctx) != Status::Running
@@ -978,6 +1090,7 @@ impl Fight {
             && !ctx.body.in_water
             && spacing == Spacing::Close
             && seen.style != Style::Ranged
+            && seen.style != Style::Rush
         {
             // Never step into the water after it.
             let ahead = BlockPos::containing(me[0] + seen.dir.0, me[1] + 0.1, me[2] + seen.dir.1);
@@ -1012,5 +1125,15 @@ impl Fight {
             && !blocking
             && tactics::jump_for_crit(seen.style, ready_in, seen.reach, ctx.body.on_ground);
         c.jump = crit_jump || (ctx.body.horizontal_collision && fwd > 0.0) || ctx.body.in_water;
+        if self.under_water {
+            // Swim to the mob's height: up with the jump key, down with sneak. Short of
+            // air, the head stays up until the lungs are filled again (diving back at once
+            // only hands the fight to the surfacing reflex, back and forth).
+            let dy = seen.look[1] - (ctx.body.pos[1] + 0.9);
+            let breathe = ctx.world.player.air < 2 * crate::LOW_AIR;
+            c.sprint = false;
+            c.jump = breathe || dy > 0.3 || (ctx.body.horizontal_collision && fwd > 0.0);
+            c.sneak = !breathe && dy < -0.8;
+        }
     }
 }

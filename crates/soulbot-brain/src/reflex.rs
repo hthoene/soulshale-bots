@@ -20,6 +20,7 @@ use crate::{Ctx, Skill, Status};
 pub enum Kind {
     Respawn,
     EscapeLava,
+    Clutch,
     Seal,
     Surface,
     AvoidCreeper,
@@ -33,13 +34,14 @@ pub enum Kind {
     Collect,
 }
 
-const KINDS: usize = 13;
+const KINDS: usize = 14;
 
 impl Kind {
     /// All reflexes in priority order.
     pub const ALL: [Kind; KINDS] = [
         Kind::Respawn,
         Kind::EscapeLava,
+        Kind::Clutch,
         Kind::Seal,
         Kind::Surface,
         Kind::AvoidCreeper,
@@ -58,6 +60,7 @@ impl Kind {
         match self {
             Kind::Respawn => "respawn",
             Kind::EscapeLava => "lava",
+            Kind::Clutch => "clutch",
             Kind::Seal => "seal",
             Kind::Surface => "air",
             Kind::AvoidCreeper => "creeper",
@@ -198,6 +201,8 @@ fn kind(name: &str) -> Result<Kind, String> {
 pub enum Want {
     Respawn,
     EscapeLava,
+    /// A long fall: a water bucket onto the ground below.
+    Clutch,
     /// Water pours in here: a block stops it.
     Seal(BlockPos),
     Surface,
@@ -206,6 +211,8 @@ pub enum Want {
     /// Shut in already: close the gaps and wait there.
     Hold,
     Flee(i32),
+    /// Out of a harming cloud (dragon's breath) centred here.
+    LeaveCloud([f64; 3]),
     Retreat(i32),
     Fight(i32),
     Eat,
@@ -219,11 +226,12 @@ impl Want {
         match self {
             Want::Respawn => Kind::Respawn,
             Want::EscapeLava => Kind::EscapeLava,
+            Want::Clutch => Kind::Clutch,
             Want::Seal(_) => Kind::Seal,
             Want::Surface => Kind::Surface,
             Want::AvoidCreeper(_) => Kind::AvoidCreeper,
             Want::Shelter | Want::Hold => Kind::Shelter,
-            Want::Flee(_) => Kind::Flee,
+            Want::Flee(_) | Want::LeaveCloud(_) => Kind::Flee,
             Want::Retreat(_) => Kind::Retreat,
             Want::Fight(_) => Kind::Fight,
             Want::Eat => Kind::Eat,
@@ -263,12 +271,20 @@ impl Want {
         match self {
             Want::Respawn => "dead".to_owned(),
             Want::EscapeLava => format!("in lava at {feet}"),
+            Want::Clutch => format!(
+                "falling at {feet} (fallen {:.0} blocks), water bucket down",
+                ctx.body.fall_distance
+            ),
             Want::Seal(p) => format!("water pours in at {feet}, sealing it at {p}"),
             Want::Surface => format!("head under water at {feet}"),
             Want::AvoidCreeper(id) => format!("creeper: {}", mob(id)),
             Want::Shelter => format!("losing a fight (health {health:.0}), digging in"),
             Want::Hold => format!("shut in at {feet} (health {health:.0}): sealing it, waiting"),
             Want::Flee(id) => format!("health {health:.0}, fleeing {}", mob(id)),
+            Want::LeaveCloud(c) => format!(
+                "dragon's breath at {:.0} {:.0} {:.0}, getting out of it",
+                c[0], c[1], c[2]
+            ),
             Want::Retreat(id) => format!("health {health:.0}, odds bad against {}", mob(id)),
             Want::Fight(id) => format!("threat: {}", mob(id)),
             Want::Eat => format!("food {}, health {health:.0}", w.player.food),
@@ -282,12 +298,23 @@ impl Want {
         match self {
             Want::Respawn => Box::new(Respawn::default()),
             Want::EscapeLava => Box::new(Escape::default()),
+            Want::Clutch => Box::new(crate::skills::Clutch::default()),
             Want::Seal(p) => Box::new(SealWater::new(p)),
             Want::Surface => Box::new(Surface::default()),
             Want::AvoidCreeper(id) => Box::new(Retreat::new(id, 8.0)),
             Want::Shelter => Box::new(Shelter::new()),
             Want::Hold => Box::new(Shelter::hold()),
             Want::Flee(id) => Box::new(Retreat::new(id, 16.0)),
+            Want::LeaveCloud(c) => Box::new(
+                crate::skills::GoTo::new(
+                    PathGoal::Away(
+                        BlockPos::containing(c[0], c[1], c[2]),
+                        crate::dragon::BREATH_ROOM + 4.5,
+                    ),
+                    "out of the dragon's breath",
+                )
+                .walk_only(),
+            ),
             Want::Retreat(id) => Box::new(Disengage::new(id)),
             Want::Fight(id) => Box::new(Fight::defend(id)),
             Want::Eat => Box::new(Eat::default()),
@@ -307,6 +334,9 @@ pub struct Reflexes {
     health_log: VecDeque<(u64, f32)>,
     /// The last check whether the bot is shut in: tick, where it stood, the answer.
     shut_in: Cell<(u64, BlockPos, bool)>,
+    /// The running step holds its breath under water with air to spare (a dive, a fight with
+    /// a water mob): the reflex that swims up waits.
+    pub holding_breath: bool,
 }
 
 fn index(k: Kind) -> usize {
@@ -376,6 +406,13 @@ impl Reflexes {
         if ctx.body.in_lava && ok(Kind::EscapeLava) {
             return Some(Want::EscapeLava);
         }
+        if current == Some(Kind::Clutch) {
+            // The clutch ends itself (landed, the water scooped up again).
+            return Some(Want::Clutch);
+        }
+        if ok(Kind::Clutch) && crate::skills::clutch_wanted(ctx) {
+            return Some(Want::Clutch);
+        }
         if current == Some(Kind::Seal) {
             // The seal ends itself (placed, or failed).
             return Some(Want::Seal(ctx.world.feet()));
@@ -386,8 +423,20 @@ impl Reflexes {
         {
             return Some(Want::Seal(p));
         }
-        if ctx.body.eyes_in_water && ok(Kind::Surface) {
+        if ctx.body.eyes_in_water && ok(Kind::Surface) && !self.holding_breath {
             return Some(Want::Surface);
+        }
+        // Once leaving, on until well clear (not back and forth at the edge).
+        let room = crate::dragon::BREATH_ROOM
+            + if current == Some(Kind::Flee) {
+                3.0
+            } else {
+                0.0
+            };
+        if ok(Kind::Flee)
+            && let Some(c) = crate::dragon::breath_within(ctx, room)
+        {
+            return Some(Want::LeaveCloud(c));
         }
         if let Some(w) = self.combat(ctx, current) {
             return Some(w);
@@ -623,6 +672,7 @@ fn aggressive(e: &Entity) -> bool {
                 | "ghast"
                 | "slime"
                 | "magma_cube"
+                | "ender_dragon"
         )
 }
 

@@ -66,6 +66,12 @@ impl Approach {
     }
 }
 
+/// Offers seen on trade screens: the villager and its offers.
+pub type SeenOffers = std::sync::Arc<std::sync::Mutex<Vec<(i32, Vec<soulbot_net::MerchantOffer>)>>>;
+
+/// Ticks the offers may come after the trade screen opened.
+const OFFERS_WAIT: u64 = 20;
+
 /// Buys `count` of `item` from a villager or wandering trader.
 #[derive(Debug)]
 pub struct Trade {
@@ -76,6 +82,9 @@ pub struct Trade {
     opened_at: Option<u64>,
     bought: u32,
     wait: u32,
+    seen: Option<SeenOffers>,
+    /// The bought items are on the cursor, to be put into the inventory.
+    carrying: bool,
 }
 
 impl Trade {
@@ -88,7 +97,16 @@ impl Trade {
             opened_at: None,
             bought: 0,
             wait: 0,
+            seen: None,
+            carrying: false,
         }
+    }
+
+    /// Reports the villager's offers into `seen` once its trade screen shows them.
+    #[must_use]
+    pub fn reporting(mut self, seen: SeenOffers) -> Self {
+        self.seen = Some(seen);
+        self
     }
 }
 
@@ -125,9 +143,41 @@ impl Skill for Trade {
             self.opened_at = Some(ctx.tick);
             return Status::Running;
         };
+        if self.carrying {
+            self.carrying = false;
+            self.wait = 3;
+            let to = ctx
+                .world
+                .inventory
+                .empty_slot()
+                .and_then(|p| menu.menu_slot_of_player(p));
+            if let Some(slot) = to.and_then(|s| i16::try_from(s).ok()) {
+                ctx.out.act(Action::Click {
+                    slot,
+                    button: 0,
+                    mode: ClickMode::Pickup,
+                });
+            }
+            return Status::Running;
+        }
         if self.bought >= self.count {
             ctx.out.act(Action::CloseMenu);
             return Status::Done;
+        }
+        if menu.offers.is_empty() {
+            // The offers come in their own packet after the screen.
+            if self.opened_at.is_some_and(|t| ctx.tick > t + OFFERS_WAIT) {
+                ctx.out.act(Action::CloseMenu);
+                return Status::Failed("the trade screen shows no offers".to_owned());
+            }
+            return Status::Running;
+        }
+        if let Some(seen) = self.seen.take() {
+            let mut list = seen
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            list.retain(|(v, _)| *v != self.villager);
+            list.push((self.villager, menu.offers.clone()));
         }
         let inv = &ctx.world.inventory;
         let offer = menu.offers.iter().enumerate().find(|(_, o)| {
@@ -149,11 +199,19 @@ impl Skill for Trade {
         let per = u32::try_from(offer.result.count).unwrap_or(1).max(1);
         ctx.out
             .act(Action::SelectTrade(i32::try_from(index).unwrap_or(0)));
+        // One trade at a time, like a player who wants only so many (a shift-click would
+        // trade away every emerald): the result onto the cursor, then into a free slot.
+        let free = inv.empty_slot().and_then(|p| menu.menu_slot_of_player(p));
         ctx.out.act(Action::Click {
             slot: 2,
             button: 0,
-            mode: ClickMode::QuickMove,
+            mode: if free.is_some() {
+                ClickMode::Pickup
+            } else {
+                ClickMode::QuickMove
+            },
         });
+        self.carrying = free.is_some();
         self.bought += per;
         self.wait = 5;
         Status::Running

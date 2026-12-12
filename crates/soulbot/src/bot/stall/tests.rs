@@ -17,6 +17,7 @@ fn world() -> World {
         kind: soulbot_data::entity_type("zombie").unwrap(),
         pos: [2.5, 64.0, 0.5],
         data: 0,
+        yaw: 0.0,
     });
     w
 }

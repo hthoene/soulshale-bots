@@ -330,6 +330,7 @@ fn shut_in_weak_bot_holds_instead_of_fleeing() {
         kind: soulbot_data::entity_type("zombie").unwrap(),
         pos: [6.5, 67.0, 0.5],
         data: 0,
+        yaw: 0.0,
     });
     let body = body_at(&mut w, [0.5, 65.0, 0.5]);
     let want = with_ctx(&w, &body, 100, &[], |ctx| {
@@ -351,6 +352,7 @@ fn a_zombie_in_a_cave_far_below_is_no_hopeless_fight() {
         kind: soulbot_data::entity_type("zombie").unwrap(),
         pos: [3.5, 51.0, 0.5],
         data: 0,
+        yaw: 0.0,
     });
     let body = body_at(&mut w, [0.5, 65.0, 0.5]);
     let odds = with_ctx(&w, &body, 100, &[], |ctx| {
@@ -369,6 +371,7 @@ fn rare_drops_are_not_hunted() {
         kind: soulbot_data::entity_type("zombie").unwrap(),
         pos: [3.5, 65.0, 0.5],
         data: 0,
+        yaw: 0.0,
     });
     w.apply(&Event::AddEntity {
         id: 8,
@@ -376,6 +379,7 @@ fn rare_drops_are_not_hunted() {
         kind: soulbot_data::entity_type("cow").unwrap(),
         pos: [6.5, 65.0, 0.5],
         data: 0,
+        yaw: 0.0,
     });
     let body = body_at(&mut w, [0.5, 65.0, 0.5]);
     let carrot = with_ctx(&w, &body, 1, &[], |ctx| {
@@ -652,6 +656,7 @@ fn standoff_world(health: f32, food: i32) -> (World, Body) {
         kind: soulbot_data::entity_type("skeleton").unwrap(),
         pos: [8.5, 65.0, 0.5],
         data: 0,
+        yaw: 0.0,
     });
     let body = body_at(&mut w, [0.5, 65.0, 0.5]);
     (w, body)

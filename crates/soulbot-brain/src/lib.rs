@@ -17,6 +17,7 @@ pub mod breeding;
 pub mod career;
 pub mod chat;
 pub mod direct;
+pub mod dragon;
 pub mod end_portal;
 pub mod goals;
 pub mod hunger;
@@ -28,6 +29,7 @@ pub mod recover;
 pub mod reflex;
 pub mod skills;
 pub mod stronghold;
+pub mod trading;
 pub mod util;
 pub mod value;
 pub mod wear;
@@ -924,6 +926,12 @@ impl Brain {
     /// Runs the most urgent reflex; true when one ran this tick.
     fn run_reflexes(&mut self, ctx: &mut Ctx<'_>) -> bool {
         self.reflexes.observe(ctx.tick, ctx.world.player.health);
+        // A dive or an under-water fight surfaces by itself, but never on its last breath (a
+        // dive that lost track of time, or one resumed after a restart with the air already
+        // used).
+        let holding = self.skill.as_ref().is_some_and(|s| s.holds_breath())
+            || self.reflex.as_ref().is_some_and(|(_, s)| s.holds_breath());
+        self.reflexes.holding_breath = holding && self.air(ctx.world) > LOW_AIR;
         let want = self
             .reflexes
             .wanted(ctx, self.reflex.as_ref().map(|(k, _)| *k));
@@ -932,11 +940,6 @@ impl Brain {
         let want = want.filter(|w| {
             self.reflex.is_some() || !w.can_wait(ctx.world.player.health) || !self.busy()
         });
-        // A dive surfaces by itself, but never on its last breath (a dive that lost track
-        // of time, or one resumed after a restart with the air already used).
-        let diving =
-            self.skill.as_ref().is_some_and(|s| s.holds_breath()) && self.air(ctx.world) > LOW_AIR;
-        let want = want.filter(|w| !(diving && w.kind() == reflex::Kind::Surface));
         match (&mut self.reflex, want) {
             (Some((kind, _)), Some(w)) if *kind == w.kind() => {}
             (current, Some(w)) => {

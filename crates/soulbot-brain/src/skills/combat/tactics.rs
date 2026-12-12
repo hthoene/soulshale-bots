@@ -45,9 +45,19 @@ pub fn style(mob: &str) -> Style {
         }
         "creeper" => Style::Creeper,
         "enderman" => Style::Enderman,
-        "witch" | "evoker" | "illusioner" => Style::Rush,
+        // Guardians beam only from beyond 3 blocks, shulkers are hit at their shell: both
+        // are fought up close.
+        "witch" | "evoker" | "illusioner" | "guardian" | "elder_guardian" | "shulker" => {
+            Style::Rush
+        }
         _ => Style::Melee,
     }
+}
+
+/// Mobs that live in the water: fought in it (holding the breath), never waited for at the
+/// shore.
+pub fn aquatic(mob: &str) -> bool {
+    matches!(mob, "guardian" | "elder_guardian")
 }
 
 /// Whether running away from the mob works (it is clearly slower than a sprinting player,

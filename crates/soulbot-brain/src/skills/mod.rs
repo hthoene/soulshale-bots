@@ -1,6 +1,7 @@
 //! The skills: one concrete activity each.
 
 mod bucket;
+mod clutch;
 mod combat;
 mod craft;
 mod dig;
@@ -17,9 +18,11 @@ mod survival;
 mod unstuck;
 
 pub use bucket::{FillBucket, PourBucket, is_source};
+pub use clutch::Clutch;
+pub(crate) use clutch::wanted as clutch_wanted;
 pub use combat::{
-    Disengage, Fight, Retreat, Shelter, WayOut, assess, equip, fights_back, is_threat, line_clear,
-    tactics, wants_equip,
+    Disengage, Fight, Retreat, Shelter, WayOut, assess, best_weapon, equip, fights_back, is_threat,
+    keep_calm, line_clear, tactics, wants_equip, wears_gold,
 };
 pub use craft::{ChestTransfer, Craft, Smelt};
 pub use dig::{
@@ -30,7 +33,7 @@ pub use dive::SeaShaft;
 pub use follow::Follow;
 pub use give::Give;
 pub(crate) use interact::Approach;
-pub use interact::{Breed, Enchant, Farm, Fish, Trade, UsePortal};
+pub use interact::{Breed, Enchant, Farm, Fish, SeenOffers, Trade, UsePortal};
 pub use movement::{Explore, GoTo};
 pub use place::{Place, PlaceNearby};
 pub use repair::{AnvilRepair, Combine, MendInOffhand, TakeOff};
