@@ -87,6 +87,11 @@ impl Rcon {
         Ok(body)
     }
 
+    /// Closes the connection (servers may limit how many one address holds open).
+    pub fn close(&mut self) {
+        self.conn = None;
+    }
+
     fn id(&mut self) -> i32 {
         self.next_id = self.next_id.wrapping_add(1).max(1);
         self.next_id
