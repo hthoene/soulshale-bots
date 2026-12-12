@@ -118,6 +118,10 @@ impl GetFood {
 }
 
 impl Goal for GetFood {
+    fn expects_progress(&self) -> bool {
+        true
+    }
+
     fn name(&self) -> String {
         format!("get food ({} points)", self.points)
     }

@@ -9,7 +9,11 @@
 # `yield` freezes that slice while a more important job (a directory exists, or a unit uses CPU)
 # is working.
 #
-# Usage (as root):  arena.sh install | reset [seed] | update | report | status | yield
+# Successes are checked on the servers themselves over RCON (loopback only, a generated
+# password): what the bots carry, wear and where they stand, read independently of what the
+# bots report.
+#
+# Usage (as root):  arena.sh install | reset [seed] | update | rcon | report | status | yield
 #                   arena.sh bot <side>-<name>      (run by the bot units)
 # Configuration: /etc/soulbot-arena.conf (shell variables, see the defaults below).
 set -euo pipefail
@@ -23,6 +27,8 @@ USER_NAME=${ARENA_USER:-soulbot-arena}
 BOTS=${ARENA_BOTS:-10}
 SOULSHALE_PORT=${ARENA_SOULSHALE_PORT:-25601}
 VANILLA_PORT=${ARENA_VANILLA_PORT:-25602}
+SOULSHALE_RCON_PORT=${ARENA_SOULSHALE_RCON_PORT:-25611}
+VANILLA_RCON_PORT=${ARENA_VANILLA_RCON_PORT:-25612}
 # A Soulshale binary that is kept current by something else (e.g. a deployed dev build).
 SOULSHALE_SOURCE=${ARENA_SOULSHALE_SOURCE:-}
 # The Vanilla server jar (copied in by `install`).
@@ -62,7 +68,23 @@ whitelist() {
     echo "]"
 }
 
-properties() { # port seed
+# The RCON password both servers use (made once, readable by the arena user only).
+rcon_password() {
+    local f=$STATE/rcon.pass
+    if [ ! -s "$f" ]; then
+        mkdir -p "$STATE"
+        python3 -I -c 'import secrets; print(secrets.token_hex(16))' > "$f"
+    fi
+    chown "$USER_NAME:" "$f" 2>/dev/null || true
+    chmod 600 "$f"
+    cat "$f"
+}
+
+rcon_port() { # side
+    if [ "$1" = vanilla ]; then echo "$VANILLA_RCON_PORT"; else echo "$SOULSHALE_RCON_PORT"; fi
+}
+
+properties() { # port seed rcon-port
     cat <<P
 server-ip=127.0.0.1
 server-port=$1
@@ -79,7 +101,10 @@ view-distance=$VIEW
 simulation-distance=$VIEW
 pause-when-empty-seconds=-1
 player-idle-timeout=0
-enable-rcon=false
+enable-rcon=true
+rcon.port=$3
+rcon.password=$(rcon_password)
+broadcast-rcon-to-ops=false
 enable-query=false
 enable-status=true
 sync-chunk-writes=false
@@ -237,7 +262,8 @@ cmd_reset() {
     for side in soulshale vanilla; do
         local port=$SOULSHALE_PORT
         [ $side = vanilla ] && port=$VANILLA_PORT
-        properties "$port" "$seed" > "$BASE/$side/server.properties"
+        properties "$port" "$seed" "$(rcon_port $side)" > "$BASE/$side/server.properties"
+        chmod 640 "$BASE/$side/server.properties"
         whitelist > "$BASE/$side/whitelist.json"
         echo "[]" > "$BASE/$side/ops.json"
     done
@@ -272,13 +298,38 @@ cmd_update() {
     fi
 }
 
+# Turns RCON on in the running world's server.properties (worlds made before it existed)
+# and restarts both servers.
+cmd_rcon() {
+    local side props
+    for side in soulshale vanilla; do
+        props=$BASE/$side/server.properties
+        [ -f "$props" ] || continue
+        sed -i -e '/^enable-rcon=/d' -e '/^rcon\.port=/d' -e '/^rcon\.password=/d' \
+            -e '/^broadcast-rcon-to-ops=/d' "$props"
+        {
+            echo "enable-rcon=true"
+            echo "rcon.port=$(rcon_port $side)"
+            echo "rcon.password=$(rcon_password)"
+            echo "broadcast-rcon-to-ops=false"
+        } >> "$props"
+        chown "$USER_NAME:" "$props"
+        chmod 640 "$props"
+    done
+    systemctl restart soulbot-arena-soulshale soulbot-arena-vanilla
+    log "rcon on: soulshale 127.0.0.1:$SOULSHALE_RCON_PORT, vanilla 127.0.0.1:$VANILLA_RCON_PORT"
+}
+
 cmd_bot() {
     local side=${1%%-*} name=${1#*-} port=$SOULSHALE_PORT
     [ "$side" = vanilla ] && port=$VANILLA_PORT
     local dir=$STATE/bots/$side/$name
     mkdir -p "$dir"
+    local check=()
+    [ -r "$STATE/rcon.pass" ] &&
+        check=(--rcon "127.0.0.1:$(rcon_port "$side")" --rcon-password-file "$STATE/rcon.pass")
     exec "$BASE/bin/soulbot" tasks --server "127.0.0.1:$port" --name "$name" --label "$side" \
-        --out "$dir" --state-dir "$dir"
+        --out "$dir" --state-dir "$dir" "${check[@]}"
 }
 
 # Hourly: the comparison of the last 24 hours and of the whole current world, and the server
@@ -385,9 +436,10 @@ case "${1:-}" in
     install) cmd_install ;;
     reset) shift; cmd_reset "$@" ;;
     update) cmd_update ;;
+    rcon) cmd_rcon ;;
     report) cmd_report ;;
     status) cmd_status ;;
     yield) cmd_yield ;;
     bot) cmd_bot "$2" ;;
-    *) sed -n '2,15p' "$0"; exit 2 ;;
+    *) sed -n '2,19p' "$0"; exit 2 ;;
 esac

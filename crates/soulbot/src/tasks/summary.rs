@@ -28,6 +28,19 @@ struct Row {
     trivial: u64,
     /// Reported done without the evidence (items, armour, distance) to show for it.
     unverified: u64,
+    /// Ended by a death in a dangerous task.
+    died: u64,
+    /// Successes the bot claimed (done or unverified), and of them what the server showed:
+    /// verified, refuted, unverifiable (nothing on the server proves it), unavailable (no
+    /// server check ran).
+    claimed: u64,
+    verified: u64,
+    refuted: u64,
+    unverifiable: u64,
+    unavailable: u64,
+    /// Difficulty points of the claimed and of the verified successes.
+    claimed_points: u64,
+    verified_points: u64,
     deaths: u64,
     seconds: Vec<u64>,
     /// Seconds of all attempts, and of them in aimless minutes and in water.
@@ -62,6 +75,14 @@ impl Row {
             "stuck": self.stuck,
             "trivial": self.trivial,
             "unverified": self.unverified,
+            "died": self.died,
+            "claimed": self.claimed,
+            "verified": self.verified,
+            "refuted": self.refuted,
+            "unverifiable": self.unverifiable,
+            "unavailable": self.unavailable,
+            "claimed_points": self.claimed_points,
+            "verified_points": self.verified_points,
             "deaths": self.deaths,
             "seconds": self.spent,
             "aimless_seconds": self.aimless,
@@ -116,8 +137,23 @@ fn collect(dirs: &[PathBuf], since: u64) -> BTreeMap<String, Server> {
             row.spent += n("seconds");
             row.aimless += n("aimless_seconds");
             row.water += n("water_seconds");
+            if matches!(result, "done" | "unverified") {
+                let points = t.get("points").and_then(Value::as_u64).unwrap_or(1);
+                row.claimed += 1;
+                row.claimed_points += points;
+                match str_of(t, "server_check") {
+                    "verified" => {
+                        row.verified += 1;
+                        row.verified_points += points;
+                    }
+                    "refuted" => row.refuted += 1,
+                    "unverifiable" => row.unverifiable += 1,
+                    _ => row.unavailable += 1,
+                }
+            }
             match result {
                 "unverified" => row.unverified += 1,
+                "died" => row.died += 1,
                 "done" => {
                     row.done += 1;
                     row.seconds
@@ -240,6 +276,14 @@ pub fn summarize(dirs: &[PathBuf], since: u64, until: u64) -> Value {
                     "stuck": sum(&|r| r.stuck),
                     "trivial": sum(&|r| r.trivial),
                     "unverified": sum(&|r| r.unverified),
+                    "died": sum(&|r| r.died),
+                    "claimed": sum(&|r| r.claimed),
+                    "verified": sum(&|r| r.verified),
+                    "refuted": sum(&|r| r.refuted),
+                    "unverifiable": sum(&|r| r.unverifiable),
+                    "unavailable": sum(&|r| r.unavailable),
+                    "claimed_points": sum(&|r| r.claimed_points),
+                    "verified_points": sum(&|r| r.verified_points),
                     "deaths": sum(&|r| r.deaths),
                     "seconds": sum(&|r| r.spent),
                     "aimless_seconds": sum(&|r| r.aimless),
@@ -269,8 +313,25 @@ pub fn markdown(summary: &Value) -> String {
         summary.get("from").unwrap_or(&Value::Null),
         summary.get("to").unwrap_or(&Value::Null)
     );
-    out.push_str("Done counts only with evidence (the items carried, the armour worn, the distance from the start); trivial tasks (done when given) are not attempts. Aimless: minutes without any item gained or used, walking back and forth or exploring again and again.\n\n");
-    out.push_str("| Server | Tasks | Done | Unverified | Failed | Timeout | Stuck | Trivial | Deaths | Aimless | In water |\n|---|---|---|---|---|---|---|---|---|---|---|\n");
+    out.push_str("Claimed: the bot reported the task done. Verified: the server itself (read over RCON at the start and the end of the task: inventory, armour, position, kill and breeding statistics) shows the success; refuted: it shows it did not happen; unverifiable: nothing on the server proves this kind of task (a hut, a night's sleep); unavailable: no server check ran. Points weight each success by the task's difficulty. Done additionally needs the bot's own evidence (items carried, armour worn, distance); trivial tasks (done when given) are not attempts. Died: a dangerous task ended by a death. Aimless: minutes without any item gained or used, walking back and forth or exploring again and again.\n\n");
+    out.push_str("| Server | Tasks | Claimed | Verified | Refuted | Unverifiable | Unavailable | Points claimed | Points verified |\n|---|---|---|---|---|---|---|---|---|\n");
+    for (l, s) in servers {
+        let n = |k: &str| s.get(k).and_then(Value::as_u64).unwrap_or(0);
+        let _ = writeln!(
+            out,
+            "| {l} | {} | {} | {} | {} | {} | {} | {} | {} |",
+            n("attempts"),
+            n("claimed"),
+            n("verified"),
+            n("refuted"),
+            n("unverifiable"),
+            n("unavailable"),
+            n("claimed_points"),
+            n("verified_points")
+        );
+    }
+    out.push('\n');
+    out.push_str("| Server | Tasks | Done | Unverified | Failed | Timeout | Stuck | Died | Trivial | Deaths | Aimless | In water |\n|---|---|---|---|---|---|---|---|---|---|---|---|\n");
     for (l, s) in servers {
         let n = |k: &str| s.get(k).and_then(Value::as_u64).unwrap_or(0);
         let share = |k: &str| {
@@ -280,13 +341,14 @@ pub fn markdown(summary: &Value) -> String {
         };
         let _ = writeln!(
             out,
-            "| {l} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
+            "| {l} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
             n("attempts"),
             n("done"),
             n("unverified"),
             n("failed"),
             n("timeout"),
             n("stuck"),
+            n("died"),
             n("trivial"),
             n("deaths"),
             share("aimless_seconds"),
@@ -300,7 +362,9 @@ pub fn markdown(summary: &Value) -> String {
         .collect();
     tasks.sort();
     tasks.dedup();
-    out.push_str("\n## Tasks (done/attempts, median seconds of the successes)\n\n| Task |");
+    out.push_str(
+        "\n## Tasks (done/attempts, server-verified, median seconds of the successes)\n\n| Task |",
+    );
     for l in &labels {
         let _ = write!(out, " {l} |");
     }
@@ -323,7 +387,12 @@ pub fn markdown(summary: &Value) -> String {
                         .and_then(Value::as_u64)
                         .map(|m| format!(", {m} s"))
                         .unwrap_or_default();
-                    format!("{}/{}{med}", n("done"), n("attempts"))
+                    format!(
+                        "{}/{} ({} verified){med}",
+                        n("done"),
+                        n("attempts"),
+                        n("verified")
+                    )
                 },
             );
             let _ = write!(out, " {cell} |");

@@ -283,7 +283,7 @@ impl Want {
             Want::Respawn => Box::new(Respawn::default()),
             Want::EscapeLava => Box::new(Escape::default()),
             Want::Seal(p) => Box::new(SealWater::new(p)),
-            Want::Surface => Box::new(Surface),
+            Want::Surface => Box::new(Surface::default()),
             Want::AvoidCreeper(id) => Box::new(Retreat::new(id, 8.0)),
             Want::Shelter => Box::new(Shelter::new()),
             Want::Hold => Box::new(Shelter::hold()),
@@ -720,20 +720,106 @@ impl Skill for Escape {
     }
 }
 
-/// Swims up until the head is above water.
-#[derive(Debug)]
-struct Surface;
+/// Swims up until the head is above water. When a ceiling holds the bot under (ice, an
+/// overhang, a flooded cave) or it stops rising, it swims to the nearest place with air
+/// above the water instead of pushing against the roof until it drowns.
+#[derive(Debug, Default)]
+struct Surface {
+    /// The eye height at the last tick and the ticks without rising.
+    last_y: Option<f64>,
+    stalled: u32,
+    /// Where the nearest air is, once the way up is blocked.
+    air: Option<BlockPos>,
+    looked: u64,
+}
+
+/// Ticks without rising after which the bot looks for air elsewhere.
+const NOT_RISING: u32 = 10;
+/// Blocks the search for air reaches.
+const AIR_SEARCH: i32 = 10;
+
+/// The nearest block that has open air above the water (or is air itself), reachable by
+/// swimming through passable blocks from `from`, at most [`AIR_SEARCH`] blocks away.
+pub fn nearest_air(world: &soulbot_world::World, from: BlockPos) -> Option<BlockPos> {
+    let passable = |p: BlockPos| {
+        world
+            .state(p)
+            .is_some_and(|s| s.collision_shape().is_empty())
+    };
+    let breathable = |p: BlockPos| {
+        world
+            .state(p)
+            .is_some_and(|s| s.collision_shape().is_empty() && s.fluid_state().is_empty())
+    };
+    let mut seen = std::collections::HashSet::from([from]);
+    let mut queue = VecDeque::from([from]);
+    while let Some(p) = queue.pop_front() {
+        if breathable(p) && p != from {
+            return Some(p);
+        }
+        for (dx, dy, dz) in [
+            (0, 1, 0),
+            (1, 0, 0),
+            (-1, 0, 0),
+            (0, 0, 1),
+            (0, 0, -1),
+            (0, -1, 0),
+        ] {
+            let q = p.offset(dx, dy, dz);
+            let far = (q.x - from.x)
+                .abs()
+                .max((q.y - from.y).abs())
+                .max((q.z - from.z).abs());
+            if far <= AIR_SEARCH && passable(q) && seen.insert(q) {
+                queue.push_back(q);
+            }
+        }
+    }
+    None
+}
 
 impl Skill for Surface {
     fn name(&self) -> String {
-        "surface".to_owned()
+        match self.air {
+            Some(p) => format!("surface: swim to air at {p}"),
+            None => "surface".to_owned(),
+        }
     }
 
     fn tick(&mut self, ctx: &mut Ctx<'_>) -> Status {
         if !ctx.body.eyes_in_water {
             return Status::Done;
         }
+        let eye = ctx.body.eye();
+        let rising = self.last_y.is_some_and(|y| eye[1] > y + 0.01);
+        self.stalled = if rising { 0 } else { self.stalled + 1 };
+        self.last_y = Some(eye[1]);
+        let head = BlockPos::containing(eye[0], eye[1], eye[2]);
+        let roof = ctx
+            .world
+            .state(head.up())
+            .is_some_and(|s| !s.collision_shape().is_empty());
+        if (roof || self.stalled > NOT_RISING) && ctx.tick >= self.looked + 20 {
+            self.looked = ctx.tick;
+            let air = nearest_air(ctx.world, head);
+            if air != self.air
+                && let Some(p) = air
+            {
+                ctx.out.note(format!(
+                    "surface: no way straight up (air {}), swimming to air at {p}",
+                    ctx.world.player.air
+                ));
+            }
+            self.air = air;
+        }
         ctx.out.controls.jump = true;
+        if let Some(p) = self.air {
+            let c = p.bottom_center();
+            ctx.out.look_at(ctx.body, [c[0], c[1] + 0.5, c[2]]);
+            ctx.out.controls.forward = 1.0;
+            ctx.out.controls.sprint = true;
+            return Status::Running;
+        }
         ctx.out.controls.forward = if ctx.body.horizontal_collision {
             0.0
         } else {

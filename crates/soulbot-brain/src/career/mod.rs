@@ -196,6 +196,10 @@ impl Career {
 }
 
 impl Goal for Career {
+    fn expects_progress(&self) -> bool {
+        true
+    }
+
     fn name(&self) -> String {
         match &self.current {
             Some(c) => format!("career: {}", c.goal.name()),

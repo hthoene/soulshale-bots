@@ -161,6 +161,10 @@ pub fn register(r: &mut crate::GoalRegistry) {
 }
 
 impl Goal for BarterGoal {
+    fn expects_progress(&self) -> bool {
+        true
+    }
+
     fn name(&self) -> String {
         format!("barter {}/{}", self.done, self.count)
     }

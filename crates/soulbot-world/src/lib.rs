@@ -45,6 +45,9 @@ pub struct ChatLine {
     pub text: String,
 }
 
+/// Ticks of breath of a full air supply.
+pub const MAX_AIR: i32 = 300;
+
 /// The player's own state.
 #[derive(Debug, Clone, Default)]
 pub struct Player {
@@ -70,6 +73,8 @@ pub struct Player {
     pub tossed_at: Option<u64>,
     /// Items the bot threw away and when (it does not collect them again for a while).
     pub tossed: Vec<(u16, u64)>,
+    /// Ticks of breath left (300 when full), as the server last sent it.
+    pub air: i32,
 }
 
 /// How the server judged a player's hit, from the sound `Player.attack` plays where the
@@ -154,6 +159,7 @@ impl World {
             player: Player {
                 health: 20.0,
                 food: 20,
+                air: MAX_AIR,
                 ..Player::default()
             },
             inventory: Inventory::default(),
@@ -236,6 +242,7 @@ impl World {
                 }
                 self.player.game_mode = spawn.game_mode;
                 self.player.dead = false;
+                self.player.air = MAX_AIR;
             }
             Event::Chunk { x, z, sections } => {
                 let biomes = self
@@ -446,11 +453,15 @@ impl World {
                 living_flags,
                 mob_flags,
                 int16,
+                air,
             } => {
-                if let Some(p) = pose
-                    && *id == self.player.entity_id
-                {
-                    self.player.pose = *p;
+                if *id == self.player.entity_id {
+                    if let Some(p) = pose {
+                        self.player.pose = *p;
+                    }
+                    if let Some(a) = air {
+                        self.player.air = *a;
+                    }
                 }
                 if let Some(e) = self.entities.get_mut(id) {
                     if let Some(i) = item {
