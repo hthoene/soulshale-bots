@@ -293,6 +293,7 @@ impl Runner<'_> {
             .unwrap_or(0)
             > 0;
         let has = |k: &str| totals.get(k).and_then(Value::as_u64).unwrap_or(0);
+        let count = |k: &str| u32::try_from(has(k)).unwrap_or(u32::MAX);
         let portal = self
             .call(
                 "scan",
@@ -317,6 +318,10 @@ impl Runner<'_> {
                 .get("dimension")
                 .and_then(Value::as_str)
                 .is_some_and(|d| !d.ends_with("overworld")),
+            blaze_rods: count("blaze_rod"),
+            blaze_powder: count("blaze_powder"),
+            ender_pearls: count("ender_pearl"),
+            eyes: count("ender_eye"),
         };
         (s, totals)
     }

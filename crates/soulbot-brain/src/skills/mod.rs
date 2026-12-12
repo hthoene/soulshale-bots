@@ -27,6 +27,7 @@ pub use dig::{
 };
 pub use follow::Follow;
 pub use give::Give;
+pub(crate) use interact::Approach;
 pub use interact::{Breed, Enchant, Farm, Fish, Trade, UsePortal};
 pub use movement::{Explore, GoTo};
 pub use place::{Place, PlaceNearby};

@@ -50,7 +50,10 @@ A goal is what a bot works on until it is done. On the command line it has a sho
 | `build` | `build:wall:cobblestone:4` | Builds a pillar, wall, floor or small hut. |
 | `trade` | `trade:emerald:2` | Finds a villager, opens its trades, pays and buys (skips sold-out offers). |
 | `breed` | `breed:cow` | Breeds two animals until a young one comes: the given kind, else one whose food is carried or the one with the most animals around; gets their food (the `<animal>_food` tag) first and walks back to the herd. |
-| `nether` | `nether` | A trip to the Nether: through a lit portal nearby, else gets flint and steel and ten obsidian (mines loose obsidian, or casts it with a diamond pickaxe and two buckets: lava into a hole, water over it), builds the frame (pillaring up in front of it for the top) and lights it; wears a golden piece over there when it carries one (piglins); `{task}` over there (`more` on an `obtain` counts from what is carried), then home through the same portal. |
+| `nether` | `nether` | A trip to the Nether: `{bring}` first at home for a while (e.g. a bow and arrows against blazes), through a lit portal nearby, else gets flint and steel and ten obsidian (mines loose obsidian, or casts it with a diamond pickaxe and two buckets: lava into a hole, water over it), builds the frame (pillaring up in front of it for the top) and lights it; wears a golden piece over there when it carries one (piglins); `{task}` over there (`more` on an `obtain` counts from what is carried), then home through the same portal. |
+| `fortress` | `{"type":"fortress","item":"blaze_rod","count":2}` | In the Nether: travels in one heading until fortress bricks are in view (turning away from bastions), then fights the blazes at the blaze spawner for their rods (`blaze_rod`) or walks the fortress to its nether wart (`nether_wart`); wart close by is picked on the way. Used as the `task` of a `nether` trip. |
+| `barter` | `{"type":"barter","count":2}` | In the Nether: barters with piglins: a golden armour piece first (boots from four ingots), gold ingots carried or made from nether gold ore that no piglin near the bot or the ore sees mined, one ingot handed to an adult piglin, its loot picked up; a barter counts only when items that appeared next to the piglin after it took the gold are in the inventory. |
+| `stronghold` | `{"type":"stronghold","eyes":3}` | In the Overworld: eyes of ender (made first when possible), one thrown into the open sky, a second one some 40 blocks to the side, travels to where the two lines cross, throws again close by; where an eye sinks it digs down until End portal frames are in view and walks into the portal room (done there, with the frames and eyes seen). Dropped eyes are picked up again. |
 | `fish` | `fish:3` | Casts and reels in when the bobber dips. |
 | `enchant` | `enchant:iron_pickaxe` | Enchants at a table with lapis lazuli. |
 | `store` / `take` | `take:coal:8` | Puts items into or takes them from the nearest chest or barrel. |
@@ -375,7 +378,9 @@ other: gather wood, make tools, mine stone, coal and iron, smelt charcoal, get f
 hut, put on armour, travel, and at night fight a zombie or sleep in a carried bed (trading
 when a villager is near, breeding when two animals of a kind are, diamonds with an iron
 pickaxe, and with full armour and a portal, a diamond pickaxe or obsidian: Nether trips for a
-look around, netherrack or quartz; away from the Overworld only the way home). The order is seeded by the bot's seed and weighted, a task fits the
+look around, netherrack, quartz, blaze rods and nether wart from a fortress or bartering with
+piglins; at night with blaze rods carried endermen for pearls; with eyes of ender for two
+throws the stronghold; away from the Overworld only the way home). The order is seeded by the bot's seed and weighted, a task fits the
 time of day and what the bot carries (`obtain` tasks ask for more than it already has), and
 every task has a generous time budget. A task done within five seconds was already done and
 counts apart (`trivial`).

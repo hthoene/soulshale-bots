@@ -133,6 +133,7 @@ impl Default for GoalRegistry {
             Ok(Box::new(Once::new("portal", UsePortal::default())))
         });
         crate::nether::register(&mut r);
+        crate::stronghold::register(&mut r);
         r.register(
             "unstuck",
             "Get out of a hole, pit or enclosed space (dig a staircase or pillar up, step away).",

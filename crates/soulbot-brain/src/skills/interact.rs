@@ -13,8 +13,8 @@ use crate::{Action, Ctx, Skill, Status};
 
 /// Walks next to an entity and right-clicks it with what `hold` selects.
 #[derive(Debug)]
-struct Approach {
-    entity: i32,
+pub(crate) struct Approach {
+    pub(crate) entity: i32,
     walk: Option<GoTo>,
     replan_at: u64,
     /// Ticks the entity was close but hidden behind blocks.
@@ -25,7 +25,7 @@ struct Approach {
 const HIDDEN_LIMIT: u32 = 100;
 
 impl Approach {
-    fn new(entity: i32) -> Self {
+    pub(crate) fn new(entity: i32) -> Self {
         Self {
             entity,
             walk: None,
@@ -36,7 +36,7 @@ impl Approach {
 
     /// Done when the entity is within 2.5 blocks and no block hides it from the eyes (it
     /// looks at it then, for the click).
-    fn tick(&mut self, ctx: &mut Ctx<'_>) -> Status {
+    pub(crate) fn tick(&mut self, ctx: &mut Ctx<'_>) -> Status {
         let Some(e) = ctx.world.entities.get(&self.entity) else {
             return Status::Failed("entity gone".to_owned());
         };
