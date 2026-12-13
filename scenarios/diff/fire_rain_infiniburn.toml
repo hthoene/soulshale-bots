@@ -1,5 +1,5 @@
 name = "fire_rain_infiniburn"
-description = "Lighting fires with flint and steel while it rains: on netherrack (infiniburn, stays), on soul soil (soul fire), on stone in the open (the rain puts it out) and under a roof two blocks up (burns out by age); a campfire lit in the rain; the flint and steel's wear."
+description = "Lighting fires with flint and steel while it rains: on netherrack (infiniburn, stays), on soul soil (soul fire), on stone in the open (the rain puts it out) and under a roof two blocks up (burns out by age); a campfire lit in the rain; the flint and steel's wear (probed two ticks after each use: Vanilla runs a command sent in the same tick before the use)."
 bots = 1
 spawn = [[1503.5, -61, 3.5, 180, 30]]
 pre = ["gamerule spawn_mobs false", "gamerule advance_weather false", "time set 1000", "weather rain 100000"]
@@ -20,6 +20,8 @@ setup = [
 do = "use_on_block"
 args = { x = 1501, y = -61, z = 0, face = "up", item = "flint_and_steel" }
 [[step]]
+wait = 2
+[[step]]
 probe = "netherrack_lit"
 kind = "command"
 command = "data get entity @s SelectedItem.components"
@@ -27,12 +29,16 @@ command = "data get entity @s SelectedItem.components"
 do = "use_on_block"
 args = { x = 1503, y = -61, z = 0, face = "up", item = "flint_and_steel" }
 [[step]]
+wait = 2
+[[step]]
 probe = "soul_soil_lit"
 kind = "command"
 command = "data get entity @s SelectedItem.components"
 [[step]]
 do = "use_on_block"
 args = { x = 1505, y = -61, z = 0, face = "up", item = "flint_and_steel" }
+[[step]]
+wait = 2
 [[step]]
 probe = "open_stone_lit"
 kind = "command"
@@ -50,12 +56,16 @@ wait = 5
 do = "use_on_block"
 args = { x = 1507, y = -61, z = 0, face = "up", item = "flint_and_steel" }
 [[step]]
+wait = 2
+[[step]]
 probe = "roofed_stone_lit"
 kind = "command"
 command = "data get entity @s SelectedItem.components"
 [[step]]
 do = "use_on_block"
 args = { x = 1509, y = -61, z = 0, item = "flint_and_steel" }
+[[step]]
+wait = 2
 [[step]]
 probe = "campfire_lit"
 kind = "command"
