@@ -1,0 +1,91 @@
+name = "craft_shift_full_inventory"
+description = "Shift-clicking the 2x2 crafting result with an almost full inventory: exactly as many planks are crafted as fit, the rest of the logs stays in the grid; then the grid stack is thrown out by clicking outside the window."
+bots = 1
+spawn = [[700.5, -60, 0.5, 0, 0]]
+pre = ["gamerule spawn_mobs false", "gamerule advance_weather false", "weather clear", "time set 1000"]
+setup = [
+    "item replace entity @s hotbar.0 with stone 64",
+    "item replace entity @s hotbar.1 with stone 64",
+    "item replace entity @s hotbar.2 with stone 64",
+    "item replace entity @s hotbar.3 with stone 64",
+    "item replace entity @s hotbar.4 with stone 64",
+    "item replace entity @s hotbar.5 with stone 64",
+    "item replace entity @s hotbar.6 with stone 64",
+    "item replace entity @s hotbar.7 with stone 64",
+    "item replace entity @s hotbar.8 with stone 64",
+    "item replace entity @s inventory.0 with stone 64",
+    "item replace entity @s inventory.1 with stone 64",
+    "item replace entity @s inventory.2 with stone 64",
+    "item replace entity @s inventory.3 with stone 64",
+    "item replace entity @s inventory.4 with stone 64",
+    "item replace entity @s inventory.5 with stone 64",
+    "item replace entity @s inventory.6 with stone 64",
+    "item replace entity @s inventory.7 with stone 64",
+    "item replace entity @s inventory.8 with stone 64",
+    "item replace entity @s inventory.9 with stone 64",
+    "item replace entity @s inventory.10 with stone 64",
+    "item replace entity @s inventory.11 with stone 64",
+    "item replace entity @s inventory.12 with stone 64",
+    "item replace entity @s inventory.13 with stone 64",
+    "item replace entity @s inventory.14 with stone 64",
+    "item replace entity @s inventory.15 with stone 64",
+    "item replace entity @s inventory.16 with stone 64",
+    "item replace entity @s inventory.17 with stone 64",
+    "item replace entity @s inventory.18 with stone 64",
+    "item replace entity @s inventory.19 with stone 64",
+    "item replace entity @s inventory.20 with stone 64",
+    "item replace entity @s inventory.21 with stone 64",
+    "item replace entity @s inventory.22 with stone 64",
+    "item replace entity @s inventory.23 with stone 64",
+    "item replace entity @s inventory.24 with oak_log 64",
+    "item replace entity @s inventory.25 with oak_planks 60",
+]
+
+[[step]]
+do = "click_slot"
+args = { slot = 33, mode = "pickup" }
+[[step]]
+do = "click_slot"
+args = { slot = 1, mode = "pickup" }
+[[step]]
+wait = 5
+[[step]]
+probe = "grid_before"
+kind = "inventory"
+fields = ["slots", "carried"]
+[[step]]
+do = "click_slot"
+args = { slot = 0, mode = "shift" }
+[[step]]
+wait = 5
+[[step]]
+probe = "after_shift_craft"
+kind = "inventory"
+fields = ["slots", "totals", "carried"]
+[[step]]
+do = "click_slot"
+args = { slot = 1, mode = "shift" }
+[[step]]
+wait = 5
+[[step]]
+probe = "shift_grid_into_full_inventory"
+kind = "inventory"
+fields = ["slots"]
+[[step]]
+do = "click_slot"
+args = { slot = 1, mode = "pickup" }
+[[step]]
+do = "click_slot"
+args = { slot = -999, mode = "pickup" }
+[[step]]
+wait = 20
+[[step]]
+probe = "after_throw"
+kind = "inventory"
+fields = ["totals", "carried"]
+[[step]]
+probe = "thrown"
+kind = "entities"
+type = "item"
+radius = 8
+sum = true

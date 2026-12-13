@@ -1,0 +1,53 @@
+name = "hopper_under_player"
+description = "A bot standing on a hopper drops a stack straight down: the hopper takes it at once (before the bot may pick it up again) and passes one item every 8 ticks into the chest below; a comparator reads the chest."
+bots = 1
+spawn = [[401.5, -59, 0.5, 0, 90]]
+pre = ["gamerule spawn_mobs false", "gamerule advance_weather false", "weather clear", "time set 1000"]
+setup = [
+    "fill 398 -62 -3 404 -50 4 air",
+    "fill 398 -63 -3 404 -63 4 stone",
+    "setblock 401 -62 0 chest[facing=south]",
+    "setblock 401 -61 0 hopper[facing=down]",
+    "setblock 401 -62 1 comparator[facing=north]",
+    "setblock 401 -62 2 redstone_wire",
+    "fill 400 -60 -1 402 -58 -1 glass",
+    "fill 400 -60 1 402 -58 1 glass",
+    "fill 400 -60 0 400 -58 0 glass",
+    "fill 402 -60 0 402 -58 0 glass",
+]
+
+[[step]]
+cmd = "tp @s 401.5 -60 0.5 0 90"
+[[step]]
+cmd = "give @s cobblestone 10"
+[[step]]
+wait = 10
+[[step]]
+do = "drop_item"
+args = { item = "cobblestone", all = true }
+[[step]]
+wait = 36
+[[step]]
+probe = "hopper_after_40_ticks"
+kind = "command"
+command = "execute if items block 401 -61 0 container.* cobblestone"
+numbers = true
+tol = 1
+[[step]]
+wait = 140
+[[step]]
+probe = "chest_at_end"
+kind = "command"
+command = "execute if items block 401 -62 0 container.* cobblestone"
+[[step]]
+probe = "hopper_at_end"
+kind = "command"
+command = "execute if items block 401 -61 0 container.* *"
+[[step]]
+probe = "bot"
+kind = "inventory"
+[[step]]
+probe = "comparator_and_wire"
+kind = "blocks"
+from = [401, -62, 1]
+to = [401, -62, 2]

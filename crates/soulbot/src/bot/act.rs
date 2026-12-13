@@ -99,6 +99,11 @@ impl Bot {
                 .retain(|&(i, t)| i != item && self.tick < t + soulbot_brain::skills::TOSSED_TICKS);
             p.tossed.push((item, self.tick));
         }
+        if let Action::DropOne | Action::DropStack = a {
+            self.world
+                .inventory
+                .drop_from_hand(matches!(a, Action::DropStack));
+        }
         let body = match a {
             Action::Dig { action, pos, face } => {
                 // The face the crosshair hits, as the client sends it.

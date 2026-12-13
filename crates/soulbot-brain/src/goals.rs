@@ -340,6 +340,10 @@ impl Goal for Idle {
     fn next(&mut self, _ctx: &mut Ctx<'_>) -> Plan {
         Plan::Wait
     }
+
+    fn upkeep(&self) -> bool {
+        false
+    }
 }
 
 /// Runs one skill; done when it succeeds, failed when it fails. Made with [`Once::remake`],

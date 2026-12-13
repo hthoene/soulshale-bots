@@ -336,6 +336,12 @@ pub trait Goal: Debug + Send {
     fn expects_progress(&self) -> bool {
         false
     }
+    /// Whether the bot looks after itself while this goal runs: its needs (food, health, the
+    /// night) and its gear (puts armour on, tidies the inventory). A bot that is only
+    /// remote-controlled (idle) does not.
+    fn upkeep(&self) -> bool {
+        true
+    }
 }
 
 /// State of the goal as a whole.
@@ -780,7 +786,9 @@ impl Brain {
         if ctx.tick < self.pause_until && !ctx.body.in_water {
             return;
         }
-        self.check_needs(ctx);
+        if self.goal.upkeep() {
+            self.check_needs(ctx);
+        }
         // Chat commands reach the main goal also while a need runs (and end the need).
         let interrupted = match self.parked.as_mut() {
             Some(main) => main.interrupt(ctx),
@@ -808,7 +816,7 @@ impl Brain {
             s.cancel(ctx);
             self.recovering = false;
         }
-        if self.skill.is_none() && ctx.tick >= self.upkeep_at {
+        if self.skill.is_none() && self.goal.upkeep() && ctx.tick >= self.upkeep_at {
             self.upkeep_at = ctx.tick + 100;
             let tidy = || {
                 skills::wants_tidy(ctx).then(|| Box::new(skills::Tidy::default()) as Box<dyn Skill>)

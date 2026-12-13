@@ -1,0 +1,262 @@
+#!/usr/bin/env bash
+# Differential bot scenarios on a closed server pair: a Soulshale server (profile `vanilla`) and
+# a real Vanilla server, both made fresh for each run from the same seed (a flat world without
+# structures), bound to the loopback address with a whitelist of the bot names only. Two
+# `soulbot serve` control APIs drive the same bots on both, and `diff.py` plays every scenario
+# of `scenarios/diff/` on both at the same time and compares what the bots' clients see.
+# Differences not in `known.toml` are findings: the run is red and, where `soulshale-signal`
+# exists, each is sent as a signal. Results: `$STATE/diff/<time>/{results.jsonl,summary.md}`.
+#
+# Usage (as root):  pair.sh install | run [name,...] | up | down | status
+#   install  copy the scripts and scenarios to $BASE/diff, nightly timer
+#   run      fresh pair, all scenarios (or the given ones), pair stopped afterwards
+#   up       fresh pair and control APIs only, left running (to develop scenarios); down stops it
+#   hold     like up, but stays in the foreground and stops the pair when it ends
+# Configuration: /etc/soulbot-arena.conf (Soulshale binary and Vanilla jar as the arena), plus
+#   ARENA_DIFF_PORT (Soulshale; +1 Vanilla, +2/+3 the control APIs), ARENA_DIFF_SEED,
+#   ARENA_DIFF_CALENDAR, ARENA_DIFF_SOULBOT (the soulbot binary), ARENA_DIFF_SIGNAL=0 (no signals).
+set -euo pipefail
+
+CONF=${ARENA_CONF:-/etc/soulbot-arena.conf}
+# shellcheck source=/dev/null
+[ -r "$CONF" ] && . "$CONF"
+BASE=${ARENA_BASE:-/opt/soulbot-arena}
+STATE=${ARENA_STATE:-/var/lib/soulbot-arena}
+USER_NAME=${ARENA_USER:-soulbot-arena}
+SOULSHALE_SOURCE=${ARENA_SOULSHALE_SOURCE:-}
+VANILLA_JAR=${ARENA_VANILLA_JAR:-}
+VANILLA_HEAP=${ARENA_DIFF_VANILLA_HEAP:-1G}
+JAVA=${ARENA_JAVA:-java}
+PORT=${ARENA_DIFF_PORT:-25610}
+SEED=${ARENA_DIFF_SEED:-20261213}
+CALENDAR=${ARENA_DIFF_CALENDAR:-*-*-* 03:40}
+SLICE=${ARENA_SLICE:-soulbot-arena.slice}
+SOULBOT=${ARENA_DIFF_SOULBOT:-$BASE/bin/soulbot}
+HERE=$(cd "$(dirname "$0")" && pwd)
+DIR=$BASE/diff
+RUN=$STATE/diff/pair
+OUT=$STATE/diff
+BOTS=4
+
+log() { echo "[diff] $*"; }
+
+offline_uuid() {
+    python3 -I -c 'import hashlib,sys,uuid
+h=bytearray(hashlib.md5(("OfflinePlayer:"+sys.argv[1]).encode()).digest())
+h[6]=h[6]&0x0f|0x30; h[8]=h[8]&0x3f|0x80
+print(uuid.UUID(bytes=bytes(h)))' "$1"
+}
+
+players() { # whitelist | ops
+    local i sep=""
+    echo "["
+    for i in $(seq 1 $BOTS); do
+        local n=Diff$i
+        if [ "$1" = ops ]; then
+            printf '%s  {"uuid": "%s", "name": "%s", "level": 2, "bypassesPlayerLimit": false}' "$sep" "$(offline_uuid $n)" $n
+        else
+            printf '%s  {"uuid": "%s", "name": "%s"}' "$sep" "$(offline_uuid $n)" $n
+        fi
+        sep=$',\n'
+    done
+    printf '\n]\n'
+}
+
+properties() { # port
+    cat <<P
+server-ip=127.0.0.1
+server-port=$1
+level-seed=$SEED
+level-name=world
+level-type=minecraft\:flat
+generate-structures=false
+online-mode=false
+white-list=true
+enforce-whitelist=true
+max-players=$((BOTS + 1))
+difficulty=peaceful
+gamemode=survival
+spawn-protection=0
+view-distance=6
+simulation-distance=6
+pause-when-empty-seconds=-1
+player-idle-timeout=0
+enable-query=false
+enable-status=true
+sync-chunk-writes=false
+max-tick-time=-1
+motd=Closed differential bot scenarios
+P
+}
+
+# A fresh world directory for one side.
+prepare() { # side port
+    local d=$RUN/$1
+    rm -rf "$d"
+    mkdir -p "$d"
+    properties "$2" > "$d/server.properties"
+    players whitelist > "$d/whitelist.json"
+    players ops > "$d/ops.json"
+    echo "eula=true" > "$d/eula.txt"
+    chown -R "$USER_NAME:" "$d"
+}
+
+# Runs a command as the arena user at the lowest priority, in the background, logging to a file.
+spawn() { # name dir cmd...
+    local name=$1 dir=$2
+    shift 2
+    (cd "$dir" && exec setpriv --reuid="$USER_NAME" --regid="$USER_NAME" --init-groups \
+        nice -n 19 "$@" > "$RUN/$name.log" 2>&1 < /dev/null) &
+    echo $! > "$RUN/$name.pid"
+}
+
+wait_log() { # name pattern seconds
+    local i
+    for i in $(seq 1 "$3"); do
+        grep -q "$2" "$RUN/$1.log" 2>/dev/null && return 0
+        [ -f "$RUN/$1.pid" ] && ! kill -0 "$(cat "$RUN/$1.pid")" 2>/dev/null && break
+        sleep 1
+    done
+    log "$1 did not start:"
+    tail -20 "$RUN/$1.log" || true
+    return 1
+}
+
+cmd_up() {
+    [ -n "$SOULSHALE_SOURCE" ] && [ -x "$SOULSHALE_SOURCE" ] || { log "ARENA_SOULSHALE_SOURCE missing"; exit 1; }
+    [ -n "$VANILLA_JAR" ] && [ -r "$VANILLA_JAR" ] || { log "ARENA_VANILLA_JAR missing"; exit 1; }
+    cmd_down >/dev/null 2>&1 || true
+    mkdir -p "$RUN"
+    chown "$USER_NAME:" "$RUN"
+    prepare soulshale "$PORT"
+    prepare vanilla $((PORT + 1))
+    install -o "$USER_NAME" -m 755 "$SOULSHALE_SOURCE" "$RUN/soulshale/soulshale"
+    install -o "$USER_NAME" -m 644 "$VANILLA_JAR" "$RUN/vanilla/server.jar"
+    spawn soulshale "$RUN/soulshale" env SOULSHALE_PROFILE=vanilla SOULSHALE_EULA=true ./soulshale
+    spawn vanilla "$RUN/vanilla" "$JAVA" -Xms256M "-Xmx$VANILLA_HEAP" -XX:+UseSerialGC -jar server.jar nogui
+    wait_log soulshale 'Done' 180
+    wait_log vanilla 'Done (' 300
+    spawn bots-a "$RUN" "$SOULBOT" serve --server "127.0.0.1:$PORT" --tcp "127.0.0.1:$((PORT + 4))" \
+        --http "127.0.0.1:$((PORT + 2))" --no-humanlike --no-reflexes --view-distance 4
+    spawn bots-b "$RUN" "$SOULBOT" serve --server "127.0.0.1:$((PORT + 1))" --tcp "127.0.0.1:$((PORT + 5))" \
+        --http "127.0.0.1:$((PORT + 3))" --no-humanlike --no-reflexes --view-distance 4
+    sleep 2
+    log "up: Soulshale 127.0.0.1:$PORT, Vanilla :$((PORT + 1)), control http://127.0.0.1:$((PORT + 2)) and :$((PORT + 3))"
+}
+
+cmd_down() {
+    local n
+    for n in bots-a bots-b soulshale vanilla; do
+        [ -f "$RUN/$n.pid" ] || continue
+        kill "$(cat "$RUN/$n.pid")" 2>/dev/null || true
+    done
+    sleep 3
+    for n in bots-a bots-b soulshale vanilla; do
+        [ -f "$RUN/$n.pid" ] || continue
+        kill -9 "$(cat "$RUN/$n.pid")" 2>/dev/null || true
+        rm -f "$RUN/$n.pid"
+    done
+    log "down"
+}
+
+scenario_dir() {
+    if [ -d "$DIR/scenarios" ]; then echo "$DIR/scenarios"; else echo "$HERE/../../scenarios/diff"; fi
+}
+
+signal() { # results-dir
+    [ "${ARENA_DIFF_SIGNAL:-1}" = 1 ] || return 0
+    command -v soulshale-signal >/dev/null || return 0
+    python3 -I - "$1/results.jsonl" <<'PY' | while IFS=$'\t' read -r key title text; do
+import json, sys
+for line in open(sys.argv[1]):
+    r = json.loads(line)
+    if "error" in r:
+        print(f"bots:diff:{r['scenario']}:error\tDifferential scenario {r['scenario']} could not run\t{r['error'][:300]}")
+        continue
+    for d in r["differences"]:
+        if d["known"]:
+            continue
+        text = f"a (Soulshale): {json.dumps(d['a'])[:400]} / b (Vanilla): {json.dumps(d['b'])[:400]}"
+        print(f"bots:diff:{r['scenario']}:{d['probe']}\tSoulshale differs from Vanilla: {r['scenario']} / {d['probe']}\t{text}")
+PY
+        soulshale-signal --file "$1/summary.md" error bots diff "$key" "$title" "$text" || true
+    done
+}
+
+cmd_run() {
+    local stamp out rc=0
+    stamp=$(date -u +%Y%m%dT%H%M%SZ)
+    out=$OUT/$stamp
+    mkdir -p "$out"
+    trap cmd_down EXIT
+    cmd_up
+    local sd
+    sd=$(scenario_dir)
+    python3 -I "$HERE/diff.py" --a "http://127.0.0.1:$((PORT + 2))" --b "http://127.0.0.1:$((PORT + 3))" \
+        --known "$sd/known.toml" --out "$out" ${1:+--only "$1"} "$sd"/*.toml || rc=$?
+    cat "$out/summary.md" 2>/dev/null || true
+    [ $rc = 0 ] || signal "$out"
+    ln -sfn "$stamp" "$OUT/latest"
+    # Keep the newest 30 runs.
+    ls -1d "$OUT"/20*/ 2>/dev/null | head -n -30 | xargs -r rm -rf
+    return $rc
+}
+
+cmd_install() {
+    mkdir -p "$DIR/scenarios" "$OUT"
+    install -m 755 "$0" "$DIR/pair.sh"
+    install -m 644 "$HERE/diff.py" "$DIR/diff.py"
+    rm -f "$DIR/scenarios/"*.toml
+    install -m 644 "$HERE/../../scenarios/diff/"*.toml "$DIR/scenarios/"
+    chown "$USER_NAME:" "$OUT"
+    cat > /etc/systemd/system/soulbot-diff.service <<U
+[Unit]
+Description=Differential bot scenarios: Soulshale (profile vanilla) against Vanilla
+
+[Service]
+Type=oneshot
+ExecStart=$DIR/pair.sh run
+TimeoutStartSec=2h
+MemoryMax=3G
+Nice=19
+CPUSchedulingPolicy=idle
+IOSchedulingClass=idle
+Slice=$SLICE
+U
+    cat > /etc/systemd/system/soulbot-diff.timer <<U
+[Unit]
+Description=Differential bot scenarios, nightly
+
+[Timer]
+OnCalendar=$CALENDAR
+Persistent=false
+
+[Install]
+WantedBy=timers.target
+U
+    systemctl daemon-reload
+    systemctl enable --now soulbot-diff.timer
+    log "installed: $(ls "$DIR/scenarios" | wc -l) files, runs at '$CALENDAR'"
+}
+
+# Up until stopped (for `soulshale-testrun --bg`): scenarios can be tried against the pair.
+cmd_hold() {
+    trap cmd_down EXIT
+    cmd_up
+    wait
+}
+
+cmd_status() {
+    systemctl list-timers soulbot-diff.timer --no-legend 2>/dev/null || true
+    [ -f "$OUT/latest/summary.md" ] && sed -n '1,40p' "$OUT/latest/summary.md"
+}
+
+case "${1:-}" in
+    install) cmd_install ;;
+    run) cmd_run "${2:-}" ;;
+    up) cmd_up ;;
+    hold) cmd_hold ;;
+    down) cmd_down ;;
+    status) cmd_status ;;
+    *) echo "usage: $0 install | run [name,...] | up | hold | down | status" >&2; exit 2 ;;
+esac

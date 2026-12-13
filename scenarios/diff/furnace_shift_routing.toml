@@ -1,0 +1,108 @@
+name = "furnace_shift_routing"
+description = "Shift-clicking into a furnace, a blast furnace and a smoker: which slot an item goes to when it is fuel, smeltable, both or neither for that furnace, and where it goes when that slot is taken."
+bots = 1
+spawn = [[803.5, -60, 2.5, 180, 30]]
+pre = ["gamerule spawn_mobs false", "gamerule advance_weather false", "weather clear", "time set 1000"]
+setup = [
+    "fill 798 -60 -3 808 -50 6 air",
+    "setblock 801 -60 0 furnace[facing=south]",
+    "setblock 803 -60 0 blast_furnace[facing=south]",
+    "setblock 805 -60 0 smoker[facing=south]",
+    "item replace entity @s hotbar.0 with oak_log 4",
+    "item replace entity @s hotbar.1 with coal 4",
+    "item replace entity @s hotbar.2 with raw_iron 4",
+    "item replace entity @s hotbar.3 with lava_bucket",
+    "item replace entity @s hotbar.4 with cobblestone 4",
+    "item replace entity @s hotbar.5 with dried_kelp_block 2",
+    "item replace entity @s hotbar.6 with stick 4",
+    "item replace entity @s hotbar.7 with beef 2",
+    "item replace entity @s hotbar.8 with wet_sponge",
+]
+
+[[step]]
+do = "open_container"
+args = { x = 801, y = -60, z = 0 }
+[[step]]
+do = "click_slot"
+args = { slot = 30, mode = "shift" }
+[[step]]
+do = "click_slot"
+args = { slot = 31, mode = "shift" }
+[[step]]
+do = "click_slot"
+args = { slot = 32, mode = "shift" }
+[[step]]
+do = "click_slot"
+args = { slot = 34, mode = "shift" }
+[[step]]
+do = "click_slot"
+args = { slot = 36, mode = "shift" }
+[[step]]
+wait = 5
+[[step]]
+probe = "furnace"
+kind = "inventory"
+fields = ["menu"]
+[[step]]
+do = "close_container"
+[[step]]
+wait = 5
+[[step]]
+probe = "inventory_after_furnace"
+kind = "inventory"
+fields = ["slots"]
+[[step]]
+do = "open_container"
+args = { x = 803, y = -60, z = 0 }
+[[step]]
+do = "click_slot"
+args = { slot = 37, mode = "shift" }
+[[step]]
+do = "click_slot"
+args = { slot = 35, mode = "shift" }
+[[step]]
+do = "click_slot"
+args = { slot = 33, mode = "shift" }
+[[step]]
+do = "click_slot"
+args = { slot = 38, mode = "shift" }
+[[step]]
+wait = 5
+[[step]]
+probe = "blast_furnace"
+kind = "inventory"
+fields = ["menu"]
+[[step]]
+do = "close_container"
+[[step]]
+wait = 5
+[[step]]
+cmd = "clear @s"
+[[step]]
+cmd = "item replace entity @s hotbar.0 with oak_log 2"
+[[step]]
+cmd = "item replace entity @s hotbar.1 with porkchop 2"
+[[step]]
+cmd = "item replace entity @s hotbar.2 with kelp 3"
+[[step]]
+wait = 5
+[[step]]
+do = "open_container"
+args = { x = 805, y = -60, z = 0 }
+[[step]]
+do = "click_slot"
+args = { slot = 30, mode = "shift" }
+[[step]]
+do = "click_slot"
+args = { slot = 31, mode = "shift" }
+[[step]]
+do = "click_slot"
+args = { slot = 32, mode = "shift" }
+[[step]]
+wait = 5
+[[step]]
+probe = "smoker"
+kind = "inventory"
+fields = ["menu"]
+[[step]]
+do = "close_container"

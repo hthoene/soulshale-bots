@@ -1,0 +1,118 @@
+name = "anvil_grindstone_merge"
+description = "Anvil: two worn pickaxes merged (durability sum plus 12 %), taking the result costs levels; a sword with Sharpness V and a Smite V book (incompatible). Grindstone: two enchanted swords, one with a curse: enchantments gone, the curse kept, durability plus 5 %."
+bots = 1
+spawn = [[602.5, -60, 2.5, 180, 30]]
+pre = ["gamerule spawn_mobs false", "gamerule advance_weather false", "weather clear", "time set 1000"]
+setup = [
+    "fill 598 -60 -3 606 -50 6 air",
+    "setblock 601 -60 0 anvil[facing=east]",
+    "setblock 604 -60 0 grindstone[face=floor,facing=north]",
+]
+
+[[step]]
+cmd = "give @s iron_pickaxe[damage=200]"
+[[step]]
+cmd = "give @s iron_pickaxe[damage=180]"
+[[step]]
+cmd = "xp set @s 30 levels"
+[[step]]
+wait = 5
+[[step]]
+do = "open_container"
+args = { x = 601, y = -60, z = 0 }
+[[step]]
+do = "click_slot"
+args = { slot = 30, mode = "shift" }
+[[step]]
+do = "click_slot"
+args = { slot = 31, mode = "shift" }
+[[step]]
+wait = 5
+[[step]]
+probe = "anvil_pickaxes"
+kind = "inventory"
+fields = ["menu"]
+[[step]]
+do = "click_slot"
+args = { slot = 2, mode = "shift" }
+[[step]]
+wait = 5
+[[step]]
+probe = "after_take"
+kind = "inventory"
+fields = ["slots", "menu"]
+[[step]]
+probe = "levels_left"
+kind = "status"
+fields = ["xp_level"]
+[[step]]
+probe = "levels_on_server"
+kind = "command"
+command = "xp query @s levels"
+[[step]]
+do = "close_container"
+[[step]]
+wait = 5
+[[step]]
+cmd = "clear @s"
+[[step]]
+cmd = "give @s iron_sword[enchantments={sharpness:5}]"
+[[step]]
+cmd = "give @s enchanted_book[stored_enchantments={smite:5}]"
+[[step]]
+wait = 5
+[[step]]
+do = "open_container"
+args = { x = 601, y = -60, z = 0 }
+[[step]]
+do = "click_slot"
+args = { slot = 30, mode = "shift" }
+[[step]]
+do = "click_slot"
+args = { slot = 31, mode = "shift" }
+[[step]]
+wait = 5
+[[step]]
+probe = "anvil_incompatible"
+kind = "inventory"
+fields = ["menu"]
+[[step]]
+do = "close_container"
+[[step]]
+wait = 5
+[[step]]
+cmd = "clear @s"
+[[step]]
+cmd = "give @s iron_sword[enchantments={sharpness:3,vanishing_curse:1},damage=100]"
+[[step]]
+cmd = "give @s iron_sword[enchantments={unbreaking:2},damage=150]"
+[[step]]
+wait = 5
+[[step]]
+do = "open_container"
+args = { x = 604, y = -60, z = 0 }
+[[step]]
+do = "click_slot"
+args = { slot = 30, mode = "shift" }
+[[step]]
+do = "click_slot"
+args = { slot = 31, mode = "shift" }
+[[step]]
+wait = 5
+[[step]]
+probe = "grindstone"
+kind = "inventory"
+fields = ["menu"]
+# Only the result: the inputs a client shows after its own shift-click are its prediction.
+menu_slots = [2]
+[[step]]
+do = "click_slot"
+args = { slot = 2, mode = "shift" }
+[[step]]
+wait = 5
+[[step]]
+probe = "grindstone_taken"
+kind = "inventory"
+fields = ["slots"]
+[[step]]
+do = "close_container"

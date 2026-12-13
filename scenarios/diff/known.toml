@@ -1,0 +1,8 @@
+# Registered differences of the differential scenarios: a difference listed here (scenario and
+# probe, or probe "*" for the whole scenario) is reported as known instead of new. Each entry
+# says why the servers differ; remove it once Soulshale behaves like Vanilla again.
+#
+# [[known]]
+# scenario = "name"
+# probe = "probe name or stepN"
+# cause = "what differs and why"
