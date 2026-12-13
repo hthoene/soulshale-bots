@@ -1,0 +1,69 @@
+name = "fire_rain_infiniburn"
+description = "Lighting fires with flint and steel while it rains: on netherrack (infiniburn, stays), on soul soil (soul fire), on stone in the open (the rain puts it out) and under a roof two blocks up (burns out by age); a campfire lit in the rain; the flint and steel's wear."
+bots = 1
+spawn = [[1503.5, -61, 3.5, 180, 30]]
+pre = ["gamerule spawn_mobs false", "gamerule advance_weather false", "time set 1000", "weather rain 100000"]
+cleanup = ["weather clear"]
+setup = [
+    "fill 1498 -61 -3 1510 -50 6 air",
+    "fill 1498 -62 -3 1510 -62 6 stone",
+    "setblock 1501 -61 0 netherrack",
+    "setblock 1503 -61 0 soul_soil",
+    "setblock 1505 -61 0 stone",
+    "setblock 1507 -61 0 stone",
+    "setblock 1507 -58 0 stone",
+    "setblock 1509 -61 0 campfire[lit=false]",
+    "give @s flint_and_steel",
+]
+
+[[step]]
+do = "use_on_block"
+args = { x = 1501, y = -61, z = 0, face = "up", item = "flint_and_steel" }
+[[step]]
+probe = "netherrack_lit"
+kind = "command"
+command = "data get entity @s SelectedItem.components"
+[[step]]
+do = "use_on_block"
+args = { x = 1503, y = -61, z = 0, face = "up", item = "flint_and_steel" }
+[[step]]
+probe = "soul_soil_lit"
+kind = "command"
+command = "data get entity @s SelectedItem.components"
+[[step]]
+do = "use_on_block"
+args = { x = 1505, y = -61, z = 0, face = "up", item = "flint_and_steel" }
+[[step]]
+probe = "open_stone_lit"
+kind = "command"
+command = "data get entity @s SelectedItem.components"
+[[step]]
+probe = "open_stone_fire"
+kind = "blocks"
+from = [1505, -60, 0]
+to = [1505, -60, 0]
+[[step]]
+cmd = "tp @s 1507.5 -61 2.5 180 30"
+[[step]]
+wait = 5
+[[step]]
+do = "use_on_block"
+args = { x = 1507, y = -61, z = 0, face = "up", item = "flint_and_steel" }
+[[step]]
+probe = "roofed_stone_lit"
+kind = "command"
+command = "data get entity @s SelectedItem.components"
+[[step]]
+do = "use_on_block"
+args = { x = 1509, y = -61, z = 0, item = "flint_and_steel" }
+[[step]]
+probe = "campfire_lit"
+kind = "command"
+command = "data get entity @s SelectedItem.components"
+[[step]]
+wait = 600
+[[step]]
+probe = "after_30_seconds_of_rain"
+kind = "blocks"
+from = [1501, -61, 0]
+to = [1509, -60, 0]

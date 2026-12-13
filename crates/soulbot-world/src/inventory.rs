@@ -51,6 +51,19 @@ impl Inventory {
         self.get(slot::HOTBAR + usize::from(self.selected))
     }
 
+    /// Takes one item (or the whole stack) out of the main hand, as the client does when it
+    /// sends a drop: the server counts on that and sends the slot back only when it differs.
+    pub fn drop_from_hand(&mut self, all: bool) {
+        let slot = slot::HOTBAR + usize::from(self.selected);
+        let mut stack = self.get(slot).clone();
+        if all || stack.count <= 1 {
+            stack = ItemStack::EMPTY;
+        } else {
+            stack.count -= 1;
+        }
+        self.set(slot, stack);
+    }
+
     pub fn offhand(&self) -> &ItemStack {
         self.get(slot::OFFHAND)
     }
@@ -175,5 +188,27 @@ impl Menu {
             .iter()
             .find(|(p, _)| *p == property)
             .map_or(0, |(_, v)| *v)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dropping_empties_the_hand_like_the_client() {
+        let stone = soulbot_data::item("stone").unwrap();
+        let mut inv = Inventory {
+            selected: 2,
+            ..Inventory::default()
+        };
+        inv.set(slot::HOTBAR + 2, ItemStack::new(stone, 10));
+        inv.drop_from_hand(false);
+        assert_eq!(inv.main_hand().count, 9);
+        inv.drop_from_hand(true);
+        assert!(inv.main_hand().is_empty());
+        // Nothing in the hand: nothing changes.
+        inv.drop_from_hand(false);
+        assert!(inv.main_hand().is_empty());
     }
 }

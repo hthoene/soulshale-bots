@@ -446,6 +446,35 @@ handed to the replay (`submit-recording.sh` passes the marks along), in every di
 bots need operator rights (level 2). `scripts/arena/scenarios.sh` runs such a
 server next to the arena and plays the catalogue on a timer.
 
+### Differential scenarios
+
+`scenarios/diff/*.toml` are scripted edge cases played on two servers at the same time: the
+same bots (`Diff1`, `Diff2`, …) remote-controlled through two `soulbot serve` control APIs, one
+joined to Soulshale (profile `vanilla`), one to real Vanilla with the same seed. A file names
+the bots' start positions (`spawn`), commands for the world (`pre`, `setup`, `cleanup`) and the
+`step`s: a command (`cmd`), a control method (`do` with `args`, e.g. `use_on_block`,
+`click_slot`, `attack`), several of them by different bots at the same time (`together`), a
+wait in ticks (`wait`) or a `probe` of what the bots' clients see: `blocks` (a box of block
+states), `entities` (around a bot, listed, counted or summed per item), `inventory` (totals,
+slots, the open menu), `status` (health, food, levels, dimension, position), `total` (items
+summed over bots and the ground, where who gets what depends on random motion), `chat` (lines
+matching a pattern) and `command` (the replies to a command, optionally only its numbers).
+Probes may allow a numeric tolerance (`tol`). Every step's result (done or failed) is compared
+too.
+
+```sh
+python3 scripts/diff/diff.py --a http://127.0.0.1:7071 --b http://127.0.0.1:7072 \
+    --known scenarios/diff/known.toml --out results/ scenarios/diff/*.toml
+```
+
+prints one line per scenario and writes `results.jsonl` (both sides' values of every probe) and
+`summary.md`. Exit code 1 means a difference that is not registered in `known.toml` (scenario,
+probe and cause). `scripts/diff/pair.sh` sets up the closed pair on a Linux host next to the
+arena: `run [names]` makes both worlds fresh from one seed (flat, no structures, peaceful),
+starts both servers and control APIs, plays the catalogue and stops everything; `install` runs
+that nightly and sends every new difference with `soulshale-signal` where it exists; `hold`
+keeps a pair up to write new scenarios against.
+
 ## Inventory and food
 
 One keep ranking, read from Vanilla's data, decides what a bot gives up first: the goal's items,

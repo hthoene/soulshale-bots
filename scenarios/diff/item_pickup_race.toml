@@ -1,0 +1,35 @@
+name = "item_pickup_race"
+description = "Two bots touch the same over-stacked item drops in the same tick: who picks up what (player tick order), how a stack above the item's maximum is split, nothing duplicated or lost."
+bots = 2
+# Flat world: the floor is at y -61, players stand at -60.
+spawn = [[100.5, -60, 0.5, 90, 0], [102.5, -60, 0.5, -90, 0]]
+pre = ["gamerule spawn_mobs false", "gamerule advance_weather false", "weather clear", "time set 1000"]
+
+[[step]]
+cmd = "summon item 101.5 -60 0.5 {Item:{id:\"minecraft:stone\",count:99},PickupDelay:10s,Motion:[0.0,0.0,0.0]}"
+[[step]]
+cmd = "summon item 101.5 -60 0.5 {Item:{id:\"minecraft:ender_pearl\",count:40},PickupDelay:10s,Motion:[0.0,0.0,0.0]}"
+[[step]]
+wait = 40
+
+[[step]]
+probe = "items_total"
+kind = "total"
+bots = [0, 1]
+items = ["stone", "ender_pearl"]
+[[step]]
+probe = "first_bot"
+kind = "inventory"
+bot = 0
+fields = ["totals", "slots"]
+[[step]]
+probe = "second_bot"
+kind = "inventory"
+bot = 1
+fields = ["totals", "slots"]
+[[step]]
+probe = "left_on_ground"
+kind = "entities"
+type = "item"
+radius = 6
+positions = false

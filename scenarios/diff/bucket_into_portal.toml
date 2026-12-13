@@ -1,0 +1,54 @@
+name = "bucket_into_portal"
+description = "Emptying a bucket of cod and a bucket of axolotl into lit Nether portals (water replaces the portal block, which breaks the whole portal): which blocks remain and which mobs appear where."
+bots = 1
+spawn = [[1406.5, -61, -2.5, 0, 0]]
+pre = ["gamerule spawn_mobs false", "gamerule advance_weather false", "weather clear", "time set 1000"]
+setup = [
+    "fill 1400 -61 -6 1416 -50 6 air",
+    "fill 1400 -62 -6 1416 -62 6 stone",
+    "fill 1404 -62 0 1407 -57 0 obsidian",
+    "fill 1405 -61 0 1406 -58 0 nether_portal[axis=x]",
+    "fill 1410 -62 0 1413 -57 0 obsidian",
+    "fill 1411 -61 0 1412 -58 0 nether_portal[axis=x]",
+    "give @s cod_bucket",
+    "give @s axolotl_bucket",
+]
+
+[[step]]
+do = "look_at"
+args = { x = 1406.5, y = -59.5, z = 0.5 }
+[[step]]
+do = "use_item"
+args = { item = "cod_bucket" }
+[[step]]
+wait = 10
+[[step]]
+cmd = "tp @s 1412.5 -61 -2.5 0 0"
+[[step]]
+wait = 5
+[[step]]
+do = "look_at"
+args = { x = 1412.5, y = -59.5, z = 0.5 }
+[[step]]
+do = "use_item"
+args = { item = "axolotl_bucket" }
+[[step]]
+wait = 40
+[[step]]
+probe = "portals"
+kind = "blocks"
+from = [1404, -62, 0]
+to = [1413, -57, 0]
+[[step]]
+probe = "water_around"
+kind = "blocks"
+from = [1403, -61, -1]
+to = [1414, -61, 1]
+[[step]]
+probe = "mobs"
+kind = "entities"
+radius = 16
+sum = true
+[[step]]
+probe = "buckets"
+kind = "inventory"

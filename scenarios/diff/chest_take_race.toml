@@ -1,0 +1,50 @@
+name = "chest_take_race"
+description = "Two bots have the same chest open and shift-click the same slot at the same time: one gets the item, the other's menu is corrected, nothing is duplicated."
+bots = 2
+spawn = [[200.5, -60, 2.5, 180, 30], [202.5, -60, 2.5, 180, 30]]
+pre = ["gamerule spawn_mobs false", "gamerule advance_weather false", "weather clear", "time set 1000"]
+setup = ["setblock 201 -60 0 chest[facing=south]{Items:[{Slot:0b,id:\"minecraft:diamond\",count:1},{Slot:1b,id:\"minecraft:emerald\",count:16},{Slot:2b,id:\"minecraft:stone\",count:64}]}"]
+
+[[step]]
+together = [{ do = "open_container", bot = 0, args = { x = 201, y = -60, z = 0 } }, { do = "open_container", bot = 1, args = { x = 201, y = -60, z = 0 } }]
+[[step]]
+wait = 5
+[[step]]
+together = [{ do = "click_slot", bot = 0, args = { slot = 0, mode = "shift" } }, { do = "click_slot", bot = 1, args = { slot = 0, mode = "shift" } }]
+[[step]]
+together = [{ do = "click_slot", bot = 0, args = { slot = 1, mode = "pickup", button = 1 } }, { do = "click_slot", bot = 1, args = { slot = 1, mode = "pickup", button = 1 } }]
+[[step]]
+wait = 5
+[[step]]
+probe = "menus_agree"
+kind = "inventory"
+bot = 0
+fields = ["menu"]
+[[step]]
+probe = "menus_agree_second"
+kind = "inventory"
+bot = 1
+fields = ["menu"]
+[[step]]
+probe = "carried_total"
+kind = "command"
+command = "execute if items entity @a[distance=..10] player.cursor emerald"
+[[step]]
+together = [{ do = "close_container", bot = 0 }, { do = "close_container", bot = 1 }]
+[[step]]
+wait = 10
+[[step]]
+probe = "taken_total"
+kind = "total"
+bots = [0, 1]
+items = ["diamond", "emerald", "stone"]
+[[step]]
+probe = "chest"
+kind = "command"
+command = "data get block 201 -60 0 Items"
+[[step]]
+probe = "dropped"
+kind = "entities"
+type = "item"
+radius = 6
+positions = false

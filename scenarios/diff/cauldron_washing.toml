@@ -1,0 +1,85 @@
+name = "cauldron_washing"
+description = "Washing in a water cauldron: dyed leather loses its colour, a banner its last pattern, a dyed shulker box its colour, a glass bottle takes a level; what each costs in water and what happens at an empty cauldron."
+bots = 1
+spawn = [[901.5, -60, 2.5, 180, 30]]
+pre = ["gamerule spawn_mobs false", "gamerule advance_weather false", "weather clear", "time set 1000"]
+setup = [
+    "fill 898 -60 -3 904 -50 6 air",
+    "setblock 901 -60 0 water_cauldron[level=3]",
+    "give @s leather_helmet[dyed_color=16711680]",
+    "give @s white_banner[banner_patterns=[{pattern:\"minecraft:stripe_top\",color:\"red\"},{pattern:\"minecraft:stripe_bottom\",color:\"blue\"}]]",
+    "give @s red_shulker_box",
+    "give @s glass_bottle 3",
+]
+[[step]]
+do = "use_on_block"
+args = { x = 901, y = -60, z = 0, item = "leather_helmet" }
+[[step]]
+wait = 5
+[[step]]
+probe = "cauldron_after_leather_helmet_1"
+kind = "blocks"
+from = [901, -60, 0]
+to = [901, -60, 0]
+[[step]]
+do = "use_on_block"
+args = { x = 901, y = -60, z = 0, item = "white_banner" }
+[[step]]
+wait = 5
+[[step]]
+probe = "cauldron_after_white_banner_1"
+kind = "blocks"
+from = [901, -60, 0]
+to = [901, -60, 0]
+[[step]]
+do = "use_on_block"
+args = { x = 901, y = -60, z = 0, item = "red_shulker_box" }
+[[step]]
+wait = 5
+[[step]]
+probe = "cauldron_after_red_shulker_box_1"
+kind = "blocks"
+from = [901, -60, 0]
+to = [901, -60, 0]
+[[step]]
+do = "use_on_block"
+args = { x = 901, y = -60, z = 0, item = "glass_bottle" }
+[[step]]
+wait = 5
+[[step]]
+probe = "cauldron_after_glass_bottle_1"
+kind = "blocks"
+from = [901, -60, 0]
+to = [901, -60, 0]
+[[step]]
+do = "use_on_block"
+args = { x = 901, y = -60, z = 0, item = "glass_bottle" }
+[[step]]
+wait = 5
+[[step]]
+probe = "cauldron_after_glass_bottle_2"
+kind = "blocks"
+from = [901, -60, 0]
+to = [901, -60, 0]
+[[step]]
+do = "use_on_block"
+args = { x = 901, y = -60, z = 0, item = "glass_bottle" }
+[[step]]
+wait = 5
+[[step]]
+probe = "cauldron_after_glass_bottle_3"
+kind = "blocks"
+from = [901, -60, 0]
+to = [901, -60, 0]
+[[step]]
+probe = "inventory"
+kind = "inventory"
+fields = ["totals"]
+[[step]]
+probe = "helmet_colour"
+kind = "command"
+command = "execute if items entity @s container.* leather_helmet[dyed_color]"
+[[step]]
+probe = "banner_patterns"
+kind = "command"
+command = "data get entity @s Inventory[{id:\"minecraft:white_banner\"}].components"

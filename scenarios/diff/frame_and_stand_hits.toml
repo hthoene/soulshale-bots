@@ -1,0 +1,134 @@
+name = "frame_and_stand_hits"
+description = "Item frame: put an arrow in, turn it nine times (rotation wraps at 8), knock the item out and break the frame. Armor stand: put a helmet on it by right-click, two hits 10 ticks apart only wobble it, two bots hitting it in the same tick break it."
+bots = 2
+spawn = [[501.5, -60, 3.5, 180, 10], [503.5, -60, 3.5, 180, 10]]
+pre = ["gamerule spawn_mobs false", "gamerule advance_weather false", "weather clear", "time set 1000"]
+setup = [
+    "fill 498 -60 -3 506 -50 6 air",
+    "setblock 501 -60 0 stone",
+    "summon item_frame 501 -60 1 {Facing:3b}",
+    "summon armor_stand 503.5 -60 1.5 {Rotation:[0f,0f]}",
+]
+
+[[step]]
+cmd = "give @s arrow 2"
+[[step]]
+wait = 5
+[[step]]
+do = "use_on_entity"
+args = { type = "item_frame", item = "arrow" }
+[[step]]
+do = "use_on_entity"
+args = { type = "item_frame" }
+[[step]]
+wait = 2
+[[step]]
+do = "use_on_entity"
+args = { type = "item_frame" }
+[[step]]
+wait = 2
+[[step]]
+do = "use_on_entity"
+args = { type = "item_frame" }
+[[step]]
+wait = 2
+[[step]]
+do = "use_on_entity"
+args = { type = "item_frame" }
+[[step]]
+wait = 2
+[[step]]
+do = "use_on_entity"
+args = { type = "item_frame" }
+[[step]]
+wait = 2
+[[step]]
+do = "use_on_entity"
+args = { type = "item_frame" }
+[[step]]
+wait = 2
+[[step]]
+do = "use_on_entity"
+args = { type = "item_frame" }
+[[step]]
+wait = 2
+[[step]]
+do = "use_on_entity"
+args = { type = "item_frame" }
+[[step]]
+wait = 2
+[[step]]
+do = "use_on_entity"
+args = { type = "item_frame" }
+[[step]]
+wait = 2
+[[step]]
+probe = "frame_rotation"
+kind = "command"
+command = "data get entity @e[type=item_frame,limit=1] ItemRotation"
+[[step]]
+do = "attack"
+args = { type = "item_frame" }
+[[step]]
+wait = 5
+[[step]]
+probe = "frame_after_first_hit"
+kind = "command"
+command = "data get entity @e[type=item_frame,limit=1] Item"
+[[step]]
+do = "attack"
+args = { type = "item_frame" }
+[[step]]
+wait = 5
+[[step]]
+cmd = "give @s iron_helmet"
+[[step]]
+wait = 5
+[[step]]
+do = "use_on_entity"
+args = { type = "armor_stand", item = "iron_helmet" }
+[[step]]
+wait = 5
+[[step]]
+probe = "stand_equipment"
+kind = "command"
+command = "data get entity @e[type=armor_stand,limit=1] equipment"
+[[step]]
+do = "attack"
+args = { type = "armor_stand" }
+[[step]]
+wait = 10
+[[step]]
+do = "attack"
+args = { type = "armor_stand" }
+[[step]]
+wait = 10
+[[step]]
+probe = "stand_after_slow_hits"
+kind = "entities"
+type = "armor_stand"
+positions = false
+[[step]]
+together = [{ do = "attack", bot = 0, args = { type = "armor_stand" } }, { do = "attack", bot = 1, args = { type = "armor_stand" } }]
+[[step]]
+wait = 10
+[[step]]
+probe = "left_over"
+kind = "entities"
+type = "living"
+radius = 8
+sum = true
+[[step]]
+probe = "bots_items"
+kind = "total"
+bots = [0, 1]
+items = ["arrow", "iron_helmet", "item_frame", "armor_stand"]
+ground = 10
+[[step]]
+probe = "frames_and_stands_on_server"
+kind = "command"
+command = "execute if entity @e[type=item_frame]"
+[[step]]
+probe = "stands_on_server"
+kind = "command"
+command = "execute if entity @e[type=armor_stand]"

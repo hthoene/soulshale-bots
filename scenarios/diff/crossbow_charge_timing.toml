@@ -1,0 +1,85 @@
+name = "crossbow_charge_timing"
+description = "Crossbows: released before it is charged (nothing loaded, no arrow used), held long enough (loaded), fired (one arrow, one durability); Quick Charge III charges in 10 ticks; Multishot fires three arrows for one."
+bots = 1
+spawn = [[1200.5, -60, 0.5, 0, 20]]
+pre = ["gamerule spawn_mobs false", "gamerule advance_weather false", "weather clear", "time set 1000"]
+setup = ["fill 1195 -60 -3 1206 -50 30 air", "give @s crossbow", "give @s arrow 5"]
+
+[[step]]
+do = "use_item"
+args = { item = "crossbow", ticks = 12 }
+[[step]]
+wait = 5
+[[step]]
+probe = "after_short_pull"
+kind = "command"
+command = "data get entity @s SelectedItem.components"
+[[step]]
+do = "use_item"
+args = { item = "crossbow", ticks = 30 }
+[[step]]
+wait = 5
+[[step]]
+probe = "after_full_pull"
+kind = "command"
+command = "data get entity @s SelectedItem.components"
+[[step]]
+probe = "arrows_after_load"
+kind = "inventory"
+[[step]]
+do = "use_item"
+args = { item = "crossbow" }
+[[step]]
+wait = 40
+[[step]]
+probe = "after_shot"
+kind = "command"
+command = "data get entity @s SelectedItem.components"
+[[step]]
+probe = "arrows_flying_or_stuck"
+kind = "entities"
+type = "arrow"
+radius = 32
+positions = false
+[[step]]
+cmd = "clear @s crossbow"
+[[step]]
+cmd = "kill @e[type=arrow]"
+[[step]]
+cmd = "give @s crossbow[enchantments={quick_charge:3}]"
+[[step]]
+wait = 5
+[[step]]
+do = "use_item"
+args = { item = "crossbow", ticks = 11 }
+[[step]]
+wait = 5
+[[step]]
+probe = "quick_charge_11_ticks"
+kind = "command"
+command = "data get entity @s SelectedItem.components"
+[[step]]
+cmd = "clear @s crossbow"
+[[step]]
+cmd = "give @s crossbow[enchantments={multishot:1}]"
+[[step]]
+wait = 5
+[[step]]
+do = "use_item"
+args = { item = "crossbow", ticks = 30 }
+[[step]]
+wait = 2
+[[step]]
+do = "use_item"
+args = { item = "crossbow" }
+[[step]]
+wait = 40
+[[step]]
+probe = "multishot_arrows"
+kind = "entities"
+type = "arrow"
+radius = 32
+positions = false
+[[step]]
+probe = "arrows_left"
+kind = "inventory"

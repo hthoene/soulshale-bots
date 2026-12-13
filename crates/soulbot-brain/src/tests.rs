@@ -1041,3 +1041,27 @@ fn a_full_inventory_of_materials_goes_into_a_chest_and_junk_is_thrown() {
         "{decisions:?}"
     );
 }
+
+#[test]
+fn an_idle_bot_leaves_its_gear_and_needs_alone() {
+    // Armour in the hotbar would be put on and the night spent in a shelter by a working
+    // bot; a remote-controlled idle bot does nothing of its own.
+    let mut w = air_world(&ground(64));
+    w.day_time = 13_000;
+    w.player.food = 4;
+    w.inventory
+        .set(slot::HOTBAR, ItemStack::new(item("iron_helmet"), 1));
+    let body = body_at(&mut w, [0.5, 65.0, 0.5]);
+    let goal = GoalRegistry::default()
+        .create(&parse_spec("idle").unwrap())
+        .unwrap();
+    let mut brain = crate::Brain::new(goal);
+    for t in 1..=300 {
+        let out = brain_tick(&mut brain, &w, &body, t);
+        assert!(
+            out.actions.is_empty() && out.decisions.is_empty(),
+            "tick {t}: {:?}",
+            out.decisions
+        );
+    }
+}

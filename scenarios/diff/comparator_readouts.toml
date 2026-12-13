@@ -1,0 +1,105 @@
+name = "comparator_readouts"
+description = "Comparators read odd sources: cauldrons of water, powder snow and lava, a composter, a bitten cake, an end portal frame with an eye, a charged respawn anchor, a beehive, a jukebox with a disc a bot put in, a chiseled bookshelf a bot put a book into (the slot comes from where the click hits), a chest, a lectern without a book and an item frame behind a block a bot turned three times."
+bots = 1
+spawn = [[1013.5, -60, 3.5, 180, 30]]
+pre = ["gamerule spawn_mobs false", "gamerule advance_weather false", "weather clear", "time set 1000"]
+setup = [
+    "fill 998 -60 -3 1036 -50 6 air",
+    "setblock 1001 -60 2 redstone_wire",
+    "setblock 1001 -60 1 comparator[facing=north]",
+    "setblock 1001 -60 0 water_cauldron[level=2]",
+    "setblock 1003 -60 2 redstone_wire",
+    "setblock 1003 -60 1 comparator[facing=north]",
+    "setblock 1003 -60 0 composter[level=5]",
+    "setblock 1005 -60 2 redstone_wire",
+    "setblock 1005 -60 1 comparator[facing=north]",
+    "setblock 1005 -60 0 cake[bites=3]",
+    "setblock 1007 -60 2 redstone_wire",
+    "setblock 1007 -60 1 comparator[facing=north]",
+    "setblock 1007 -60 0 end_portal_frame[eye=true,facing=south]",
+    "setblock 1009 -60 2 redstone_wire",
+    "setblock 1009 -60 1 comparator[facing=north]",
+    "setblock 1009 -60 0 respawn_anchor[charges=3]",
+    "setblock 1011 -60 2 redstone_wire",
+    "setblock 1011 -60 1 comparator[facing=north]",
+    "setblock 1011 -60 0 beehive[honey_level=4,facing=south]",
+    "setblock 1013 -60 2 redstone_wire",
+    "setblock 1013 -60 1 comparator[facing=north]",
+    "setblock 1013 -60 0 jukebox",
+    "setblock 1015 -60 2 redstone_wire",
+    "setblock 1015 -60 1 comparator[facing=north]",
+    "setblock 1015 -60 0 chiseled_bookshelf[facing=south]",
+    "setblock 1017 -60 2 redstone_wire",
+    "setblock 1017 -60 1 comparator[facing=north]",
+    "setblock 1017 -60 0 chest[facing=south]{Items:[{Slot:0b,id:\"minecraft:stone\",count:64}]}",
+    "setblock 1019 -60 2 redstone_wire",
+    "setblock 1019 -60 1 comparator[facing=north]",
+    "setblock 1019 -60 0 lectern[has_book=true,facing=south]",
+    "setblock 1021 -60 2 redstone_wire",
+    "setblock 1021 -60 1 comparator[facing=north]",
+    "setblock 1021 -60 0 powder_snow_cauldron[level=3]",
+    "setblock 1023 -60 2 redstone_wire",
+    "setblock 1023 -60 1 comparator[facing=north]",
+    "setblock 1023 -60 0 lava_cauldron",
+    "setblock 1025 -60 2 redstone_wire",
+    "setblock 1025 -60 1 comparator[facing=north]",
+    "setblock 1025 -60 0 stone",
+    "summon item_frame 1025 -60 -1 {Facing:2b}",
+]
+
+[[step]]
+cmd = "give @s music_disc_cat"
+[[step]]
+cmd = "give @s book"
+[[step]]
+cmd = "give @s clock"
+[[step]]
+wait = 5
+[[step]]
+do = "use_on_block"
+args = { x = 1013, y = -60, z = 0, item = "music_disc_cat" }
+[[step]]
+do = "use_on_block"
+args = { x = 1015, y = -60, z = 0, item = "book", face = "south" }
+[[step]]
+cmd = "tp @s 1025.5 -60 -3.5 0 20"
+[[step]]
+wait = 10
+[[step]]
+do = "use_on_entity"
+args = { type = "item_frame", item = "clock" }
+[[step]]
+wait = 2
+[[step]]
+do = "use_on_entity"
+args = { type = "item_frame" }
+[[step]]
+wait = 2
+[[step]]
+do = "use_on_entity"
+args = { type = "item_frame" }
+[[step]]
+wait = 2
+[[step]]
+do = "use_on_entity"
+args = { type = "item_frame" }
+[[step]]
+wait = 10
+[[step]]
+probe = "comparators_and_wires"
+kind = "blocks"
+from = [1001, -60, 1]
+to = [1025, -60, 2]
+[[step]]
+probe = "bookshelf"
+kind = "blocks"
+from = [1015, -60, 0]
+to = [1015, -60, 0]
+[[step]]
+probe = "bookshelf_on_server"
+kind = "command"
+command = "data get block 1015 -60 0 Items"
+[[step]]
+probe = "bookshelf_comparator_on_server"
+kind = "command"
+command = "data get block 1015 -60 1 OutputSignal"

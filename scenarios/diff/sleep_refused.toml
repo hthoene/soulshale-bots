@@ -1,0 +1,79 @@
+name = "sleep_refused"
+description = "Using a bed: in the day; at night with a zombie just inside and just outside the 8-block box around the bed; asleep with a second player awake (sleeping percentage 100, then 50, which skips the night)."
+bots = 2
+spawn = [[1101.5, -60, -1.5, 0, 30], [1095.5, -60, -6.5, 0, 0]]
+pre = ["gamerule spawn_mobs false", "gamerule advance_weather false", "weather clear", "gamerule advance_time false", "gamerule players_sleeping_percentage 100", "time set 1000", "difficulty easy"]
+setup = [
+    "fill 1090 -60 -8 1112 -50 8 air",
+    "setblock 1101 -60 0 red_bed[part=foot,facing=south]",
+    "setblock 1101 -60 1 red_bed[part=head,facing=south]",
+]
+cleanup = ["difficulty peaceful", "gamerule players_sleeping_percentage 100", "gamerule advance_time true"]
+
+[[step]]
+do = "use_on_block"
+args = { x = 1101, y = -60, z = 0 }
+[[step]]
+wait = 10
+[[step]]
+cmd = "time set 13000"
+[[step]]
+cmd = "summon zombie 1105.5 -60 1.5 {NoAI:1b,PersistenceRequired:1b,Silent:1b}"
+[[step]]
+wait = 5
+[[step]]
+do = "use_on_block"
+args = { x = 1101, y = -60, z = 0 }
+[[step]]
+wait = 10
+[[step]]
+cmd = "tp @e[type=zombie] 1109.78 -60 1.5"
+[[step]]
+wait = 5
+[[step]]
+do = "use_on_block"
+args = { x = 1101, y = -60, z = 0 }
+[[step]]
+wait = 10
+[[step]]
+cmd = "tp @e[type=zombie] 1109.82 -60 1.5"
+[[step]]
+wait = 5
+[[step]]
+do = "use_on_block"
+args = { x = 1101, y = -60, z = 0 }
+[[step]]
+wait = 20
+[[step]]
+cmd = "gamerule advance_time true"
+[[step]]
+wait = 110
+[[step]]
+probe = "time_with_one_of_two_asleep"
+kind = "command"
+command = "time query day"
+numbers = true
+tol = 10
+[[step]]
+cmd = "gamerule players_sleeping_percentage 50"
+[[step]]
+wait = 120
+[[step]]
+probe = "time_after_skip"
+kind = "command"
+command = "time query day"
+numbers = true
+tol = 10
+[[step]]
+probe = "messages"
+kind = "chat"
+match = "sleep|rest|night|monster|Respawn|spawn|players"
+[[step]]
+probe = "second_bot_messages"
+kind = "chat"
+bot = 1
+match = "sleep|rest|night|monster|Respawn|spawn|players"
+[[step]]
+probe = "spawn_point"
+kind = "command"
+command = "data get entity @s respawn"

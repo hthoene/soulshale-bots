@@ -1,0 +1,32 @@
+name = "nbt_short_ids"
+description = "Item ids without the `minecraft:` namespace in command NBT (summoned items, container contents, data merge) are read like full ids."
+bots = 1
+spawn = [[1600.5, -60, 3.5, 180, 20]]
+setup = ["setblock 1602 -60 0 air"]
+pre = ["gamerule spawn_mobs false", "gamerule advance_weather false", "weather clear", "time set 1000"]
+
+[[step]]
+probe = "summon_item"
+kind = "command"
+command = "summon item 1600.5 -58 0.5 {Item:{id:\"stone\",count:3},PickupDelay:32767s}"
+[[step]]
+probe = "setblock_chest"
+kind = "command"
+command = "setblock 1602 -60 0 chest{Items:[{Slot:0b,id:\"diamond\",count:2}]}"
+[[step]]
+probe = "chest_items"
+kind = "command"
+command = "data get block 1602 -60 0 Items"
+[[step]]
+cmd = "summon armor_stand 1598.5 -60 0.5"
+[[step]]
+probe = "data_merge_equipment"
+kind = "command"
+command = "data merge entity @e[type=armor_stand,limit=1,sort=nearest] {equipment:{head:{id:\"iron_helmet\",count:1}}}"
+[[step]]
+wait = 5
+[[step]]
+probe = "entities"
+kind = "entities"
+radius = 8
+positions = false

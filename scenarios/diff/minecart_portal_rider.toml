@@ -1,0 +1,44 @@
+name = "minecart_portal_rider"
+description = "A bot rides a minecart pushed by powered rails across a chunk border, off the end of the track and into a Nether portal: whether cart and rider cross together, where they arrive and whether the rider still sits in the cart."
+bots = 1
+spawn = [[1307.5, -61, -10.5, 0, 0]]
+pre = ["gamerule spawn_mobs false", "gamerule advance_weather false", "weather clear", "time set 1000"]
+setup = [
+    "fill 1300 -61 -16 1312 -50 4 air",
+    "fill 1300 -62 -16 1312 -62 4 stone",
+    "fill 1306 -62 -12 1306 -62 -2 redstone_block",
+    "setblock 1306 -61 -13 stone",
+    "fill 1306 -61 -12 1306 -61 -2 powered_rail[shape=north_south]",
+    "setblock 1306 -61 -1 rail[shape=north_south]",
+    "fill 1304 -62 1 1309 -57 1 obsidian",
+    "fill 1305 -61 1 1308 -58 1 nether_portal[axis=x]",
+]
+
+[[step]]
+cmd = "summon minecart 1306.5 -61 -11.5"
+[[step]]
+wait = 5
+[[step]]
+do = "use_on_entity"
+args = { type = "minecart" }
+[[step]]
+wait = 200
+[[step]]
+probe = "rider"
+kind = "status"
+fields = ["dimension", "dead", "health"]
+[[step]]
+probe = "riding"
+kind = "command"
+command = "execute on vehicle if entity @s[type=minecart]"
+[[step]]
+probe = "carts_here"
+kind = "entities"
+type = "minecart"
+radius = 4
+positions = false
+[[step]]
+probe = "arrival"
+kind = "status"
+fields = ["pos"]
+precision = 1.0
