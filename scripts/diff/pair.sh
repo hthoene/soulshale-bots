@@ -7,14 +7,19 @@
 # Differences not in `known.toml` are findings: the run is red and, where `soulshale-signal`
 # exists, each is sent as a signal. Results: `$STATE/diff/<time>/{results.jsonl,summary.md}`.
 #
-# Usage (as root):  pair.sh install | run [name,...] | up | down | status
+# Usage (as root):  pair.sh install | update | run [name,...] | up | down | status
 #   install  copy the scripts and scenarios to $BASE/diff, nightly timer
-#   run      fresh pair, all scenarios (or the given ones), pair stopped afterwards
+#   update   fetch soulshale-bots $ARENA_DIFF_REF (default dev) into $BASE/diff/src and copy its
+#            scripts and scenarios to $BASE/diff (the commit goes to $BASE/diff/COMMIT)
+#   run      update, then a fresh pair, all scenarios (or the given ones), pair stopped afterwards;
+#            a failed update fails the run (and signals) instead of running stale scenarios.
+#            ARENA_DIFF_UPDATE=0 runs the installed files as they are.
 #   up       fresh pair and control APIs only, left running (to develop scenarios); down stops it
 #   hold     like up, but stays in the foreground and stops the pair when it ends
 # Configuration: /etc/soulbot-arena.conf (Soulshale binary and Vanilla jar as the arena), plus
 #   ARENA_DIFF_PORT (Soulshale; +1 Vanilla, +2/+3 the control APIs), ARENA_DIFF_SEED,
-#   ARENA_DIFF_CALENDAR, ARENA_DIFF_SOULBOT (the soulbot binary), ARENA_DIFF_SIGNAL=0 (no signals).
+#   ARENA_DIFF_CALENDAR, ARENA_DIFF_SOULBOT (the soulbot binary), ARENA_DIFF_SIGNAL=0 (no signals),
+#   ARENA_DIFF_REPO / ARENA_DIFF_REF (where `update` fetches from).
 set -euo pipefail
 
 CONF=${ARENA_CONF:-/etc/soulbot-arena.conf}
@@ -32,8 +37,11 @@ SEED=${ARENA_DIFF_SEED:-20261213}
 CALENDAR=${ARENA_DIFF_CALENDAR:-*-*-* 03:40}
 SLICE=${ARENA_SLICE:-soulbot-arena.slice}
 SOULBOT=${ARENA_DIFF_SOULBOT:-$BASE/bin/soulbot}
+REPO=${ARENA_DIFF_REPO:-https://github.com/hthoene/soulshale-bots.git}
+REF=${ARENA_DIFF_REF:-dev}
 HERE=$(cd "$(dirname "$0")" && pwd)
 DIR=$BASE/diff
+SRC=$DIR/src
 RUN=$STATE/diff/pair
 OUT=$STATE/diff
 BOTS=4
@@ -183,8 +191,43 @@ PY
     done
 }
 
+# Fetches the newest $REF and installs its scripts and scenarios with its own pair.sh.
+cmd_update() {
+    if [ -d "$SRC/.git" ]; then
+        git -C "$SRC" remote set-url origin "$REPO"
+    else
+        rm -rf "$SRC"
+        git init -q "$SRC"
+        git -C "$SRC" remote add origin "$REPO"
+    fi
+    timeout 300 git -C "$SRC" fetch -q --depth 1 origin "$REF"
+    git -C "$SRC" checkout -q --force --detach FETCH_HEAD
+    git -C "$SRC" clean -qfdx
+    bash "$SRC/scripts/diff/pair.sh" sync
+}
+
+update_failed() { # log
+    log "update from $REPO $REF failed, not running stale scenarios"
+    [ "${ARENA_DIFF_SIGNAL:-1}" = 1 ] && command -v soulshale-signal >/dev/null || return 0
+    soulshale-signal --file "$1" error bots diff "bots:diff:update" \
+        "Differential scenarios could not be updated from soulshale-bots $REF" "$(tail -c 300 "$1")" || true
+}
+
 cmd_run() {
-    local stamp out rc=0
+    if [ "${ARENA_DIFF_UPDATE:-1}" = 1 ]; then
+        local ulog
+        ulog=$(mktemp)
+        if ! cmd_update > "$ulog" 2>&1; then
+            cat "$ulog"
+            update_failed "$ulog"
+            rm -f "$ulog"
+            exit 1
+        fi
+        cat "$ulog"
+        rm -f "$ulog"
+        ARENA_DIFF_UPDATE=0 exec "$DIR/pair.sh" run "$@"
+    fi
+    local stamp out rc=0 commit
     stamp=$(date -u +%Y%m%dT%H%M%SZ)
     out=$OUT/$stamp
     mkdir -p "$out"
@@ -194,6 +237,9 @@ cmd_run() {
     sd=$(scenario_dir)
     python3 -I "$HERE/diff.py" --a "http://127.0.0.1:$((PORT + 2))" --b "http://127.0.0.1:$((PORT + 3))" \
         --known "$sd/known.toml" --out "$out" ${1:+--only "$1"} "$sd"/*.toml || rc=$?
+    commit=$(cat "$DIR/COMMIT" 2>/dev/null || echo unknown)
+    echo "$commit" > "$out/commit"
+    [ -f "$out/summary.md" ] && printf '\nScenarios: soulshale-bots %s\n' "$commit" >> "$out/summary.md"
     cat "$out/summary.md" 2>/dev/null || true
     [ $rc = 0 ] || signal "$out"
     ln -sfn "$stamp" "$OUT/latest"
@@ -202,13 +248,20 @@ cmd_run() {
     return $rc
 }
 
-cmd_install() {
+# Copies this checkout's scripts and scenarios to $DIR and records its commit.
+cmd_sync() {
     mkdir -p "$DIR/scenarios" "$OUT"
-    install -m 755 "$0" "$DIR/pair.sh"
+    install -m 755 "$HERE/pair.sh" "$DIR/pair.sh"
     install -m 644 "$HERE/diff.py" "$DIR/diff.py"
     rm -f "$DIR/scenarios/"*.toml
     install -m 644 "$HERE/../../scenarios/diff/"*.toml "$DIR/scenarios/"
+    git -C "$HERE" rev-parse HEAD > "$DIR/COMMIT" 2>/dev/null || echo unknown > "$DIR/COMMIT"
     chown "$USER_NAME:" "$OUT"
+    log "synced $(cat "$DIR/COMMIT"): $(ls "$DIR/scenarios" | wc -l) files"
+}
+
+cmd_install() {
+    cmd_sync
     cat > /etc/systemd/system/soulbot-diff.service <<U
 [Unit]
 Description=Differential bot scenarios: Soulshale (profile vanilla) against Vanilla
@@ -253,10 +306,12 @@ cmd_status() {
 
 case "${1:-}" in
     install) cmd_install ;;
+    sync) cmd_sync ;;
+    update) cmd_update ;;
     run) cmd_run "${2:-}" ;;
     up) cmd_up ;;
     hold) cmd_hold ;;
     down) cmd_down ;;
     status) cmd_status ;;
-    *) echo "usage: $0 install | run [name,...] | up | hold | down | status" >&2; exit 2 ;;
+    *) echo "usage: $0 install | update | sync | run [name,...] | up | hold | down | status" >&2; exit 2 ;;
 esac
