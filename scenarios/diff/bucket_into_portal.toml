@@ -1,5 +1,5 @@
 name = "bucket_into_portal"
-description = "Emptying a bucket of cod and a bucket of axolotl into lit Nether portals (water replaces the portal block, which breaks the whole portal): which blocks remain and which mobs appear where."
+description = "Emptying a bucket of cod and a bucket of axolotl at lit Nether portals: the water goes in front of the portal (fluids never replace or flow into it), which blocks remain and which mobs appear. The bucket mobs carry NoAI: a swimming mob reaches the portal only by chance, on either server (seen both ways), and then leaves the world through it."
 bots = 1
 spawn = [[1406.5, -61, -2.5, 0, 0]]
 pre = ["gamerule spawn_mobs false", "gamerule advance_weather false", "weather clear", "time set 1000"]
@@ -10,8 +10,8 @@ setup = [
     "fill 1405 -61 0 1406 -58 0 nether_portal[axis=x]",
     "fill 1410 -62 0 1413 -57 0 obsidian",
     "fill 1411 -61 0 1412 -58 0 nether_portal[axis=x]",
-    "give @s cod_bucket",
-    "give @s axolotl_bucket",
+    "give @s cod_bucket[bucket_entity_data={NoAI:1b}]",
+    "give @s axolotl_bucket[bucket_entity_data={NoAI:1b}]",
 ]
 
 [[step]]
