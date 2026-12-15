@@ -355,6 +355,12 @@ def run_scenario(a, b, sc, known):
             diffs.append({"probe": pname, "paths": paths, "a": v["a"], "b": v["b"], "known": k and k.get("cause")})
     for side in (a, b):
         cleanup(side, sc)
+    for step in sc.get("step", []):
+        if "probe" in step and "expect" in step:
+            probe = step["probe"]
+            v = probes[probe]
+            if v["a"] == v["b"] and differences(v["a"], step["expect"], v["tol"]):
+                raise Fail(f"{probe}: both sides returned {v['a']}, expected {step['expect']}")
     return {
         "scenario": name,
         "description": sc.get("description", ""),
