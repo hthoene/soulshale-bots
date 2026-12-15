@@ -61,6 +61,9 @@ args = { x = 1013, y = -60, z = 0, item = "music_disc_cat" }
 [[step]]
 do = "use_on_block"
 args = { x = 1015, y = -60, z = 0, item = "book", face = "south" }
+# Let the server process the shelf click before teleporting the bot out of reach.
+[[step]]
+wait = 5
 [[step]]
 cmd = "tp @s 1025.5 -60 -3.5 0 20"
 [[step]]
@@ -103,3 +106,4 @@ command = "data get block 1015 -60 0 Items"
 probe = "bookshelf_comparator_on_server"
 kind = "command"
 command = "data get block 1015 -60 1 OutputSignal"
+expect = ["1015, -60, 1 has the following block data: 2"]
