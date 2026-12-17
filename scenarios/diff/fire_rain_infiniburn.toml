@@ -1,5 +1,5 @@
 name = "fire_rain_infiniburn"
-description = "Lighting fires with flint and steel while it rains: on netherrack (infiniburn, stays), on soul soil (soul fire), on stone in the open (the rain puts it out) and under a roof two blocks up (burns out by age); a campfire lit in the rain; the flint and steel's wear (probed two ticks after each use: Vanilla runs a command sent in the same tick before the use)."
+description = "Lighting fires with flint and steel while it rains: on netherrack (infiniburn, stays), on soul soil (soul fire), on stone in the open and under a single roof block (rain reaches the sides of both fires); a campfire lit in the rain; the flint and steel's wear (probed two ticks after each use: Vanilla runs a command sent in the same tick before the use)."
 bots = 1
 spawn = [[1503.5, -61, 3.5, 180, 30]]
 pre = ["gamerule spawn_mobs false", "gamerule advance_weather false", "time set 1000", "weather rain 100000"]
@@ -48,6 +48,7 @@ probe = "open_stone_fire"
 kind = "blocks"
 from = [1505, -60, 0]
 to = [1505, -60, 0]
+expect = ["1505 -60 0 fire[age=0,east=false,north=false,south=false,up=false,west=false]"]
 [[step]]
 cmd = "tp @s 1507.5 -61 2.5 180 30"
 [[step]]
@@ -62,6 +63,12 @@ probe = "roofed_stone_lit"
 kind = "command"
 command = "data get entity @s SelectedItem.components"
 [[step]]
+probe = "roofed_stone_fire"
+kind = "blocks"
+from = [1507, -60, 0]
+to = [1507, -60, 0]
+expect = ["1507 -60 0 fire[age=0,east=false,north=false,south=false,up=false,west=false]"]
+[[step]]
 do = "use_on_block"
 args = { x = 1509, y = -61, z = 0, item = "flint_and_steel" }
 [[step]]
@@ -70,6 +77,11 @@ wait = 2
 probe = "campfire_lit"
 kind = "command"
 command = "data get entity @s SelectedItem.components"
+# Rain and ageing use independent random draws on each server. The seeded
+# block_fire_rain_stone scenario covers natural survival past 600 ticks.
+# At age 4 a scheduled tick must extinguish fire on bare stone even if rain misses.
+[[step]]
+cmd = "fill 1505 -60 0 1507 -60 0 fire[age=4] replace fire"
 [[step]]
 wait = 600
 [[step]]
@@ -77,3 +89,12 @@ probe = "after_30_seconds_of_rain"
 kind = "blocks"
 from = [1501, -61, 0]
 to = [1509, -60, 0]
+expect = [
+    "1501 -61 0 netherrack",
+    "1501 -60 0 fire[age=0,east=false,north=false,south=false,up=false,west=false]",
+    "1503 -61 0 soul_soil",
+    "1503 -60 0 soul_fire",
+    "1505 -61 0 stone",
+    "1507 -61 0 stone",
+    "1509 -61 0 campfire[facing=north,lit=true,signal_fire=false,waterlogged=false]",
+]
