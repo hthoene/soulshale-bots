@@ -2,8 +2,10 @@ name = "sleep_refused"
 description = "Using a bed: in the day; at night with a zombie just inside and just outside the 8-block box around the bed; asleep with a second player awake (sleeping percentage 100, then 50, which skips the night)."
 bots = 2
 spawn = [[1101.5, -60, -1.5, 0, 30], [1095.5, -60, -6.5, 0, 0]]
-pre = ["gamerule spawn_mobs false", "gamerule advance_weather false", "weather clear", "gamerule advance_time false", "gamerule players_sleeping_percentage 100", "time set 1000", "difficulty easy"]
+# Load the landing chunk before either survival teleport so the flight check sees the floor.
+pre = ["forceload add 1101 -2", "gamerule spawn_mobs false", "gamerule advance_weather false", "weather clear", "gamerule advance_time false", "gamerule players_sleeping_percentage 100", "time set 1000", "difficulty easy"]
 setup = [
+    "forceload remove 1101 -2",
     "fill 1090 -60 -8 1112 -50 8 air",
     "setblock 1101 -60 0 red_bed[part=foot,facing=south]",
     "setblock 1101 -60 1 red_bed[part=head,facing=south]",
