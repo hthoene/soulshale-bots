@@ -1,5 +1,5 @@
 name = "support_chain_drops"
-description = "A bot breaks blocks that carry others (torches, ladder, lever, button, hanging lantern, a door, a sugar cane and a scaffolding tower): which blocks break with them, what drops and when."
+description = "A bot breaks blocks that carry others (torches, ladder, lever, button, hanging lantern, a door, a sugar cane and a scaffolding tower): which blocks break with them, what drops and when. The waits between the breaks count server ticks: under load a dig the bot sees as done may still be a delayed destroy on the server, which then finishes with the tool of the next dig."
 bots = 1
 spawn = [[303.5, -60, 3.5, 180, 20]]
 pre = ["gamerule spawn_mobs false", "gamerule advance_weather false", "weather clear", "time set 1000"]
@@ -39,20 +39,26 @@ to = [308, -55, 2]
 do = "break_block"
 args = { x = 301, y = -58, z = 0 }
 [[step]]
+wait_server = 10
+[[step]]
 do = "break_block"
 args = { x = 303, y = -61, z = 0 }
+[[step]]
+wait_server = 10
 [[step]]
 do = "break_block"
 args = { x = 305, y = -60, z = 0 }
 [[step]]
+wait_server = 10
+[[step]]
 cmd = "tp @s 306.5 -60 2.5 180 20"
 [[step]]
-wait = 5
+wait_server = 5
 [[step]]
 do = "break_block"
 args = { x = 307, y = -60, z = 0 }
 [[step]]
-wait = 200
+wait_server = 200
 [[step]]
 probe = "blocks_left"
 kind = "blocks"
