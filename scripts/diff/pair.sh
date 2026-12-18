@@ -9,6 +9,9 @@
 # After the scenarios `spawns.py` compares natural monster spawning of Soulshale's `balanced` and
 # `performance` profiles with Vanilla on normal worlds (spawns.md/json in the same folder); a
 # profile that spawns clearly fewer monsters makes the run red too (ARENA_DIFF_SPAWNS=0 skips it).
+# Then `spawn_matrix.py` compares all natural spawning (every biome spawn list, cave biomes,
+# structures, Nether, End, moon phase, day) of the `vanilla` profile with Vanilla (matrix.md/json);
+# every difference not in `spawn_known.toml` is a finding (ARENA_DIFF_SPAWN_MATRIX=0 skips it).
 # Both sides and the bots run the Minecraft version the Soulshale binary is pinned to (the
 # data/vanilla/version.toml of its commit, `versions.py`): the Vanilla jar of that pin is fetched
 # by itself (SHA-1 checked; ARENA_VANILLA_JAR only without a pin, `up` and `hold`), and before
@@ -246,6 +249,47 @@ PY
     return 1
 }
 
+# All natural spawning of the `vanilla` profile against Vanilla (spawn_matrix.py); appends its
+# report to the summary and signals each difference that is not known.
+spawn_matrix() { # out-dir
+    local rc=0
+    setpriv --reuid="$USER_NAME" --regid="$USER_NAME" --init-groups nice -n 19 \
+        python3 -I "$HERE/spawn_matrix.py" --soulshale "$SOULSHALE_SOURCE" --jar "$VANILLA_JAR" \
+        --soulbot "$SOULBOT" --java "$JAVA" --port $((PORT + 12)) --seed "$SEED" \
+        --vanilla-heap "${ARENA_DIFF_MATRIX_HEAP:-4G}" --known "$HERE/spawn_known.toml" \
+        --out "$1" > "$1/matrix.log" 2>&1 || rc=$?
+    if [ -f "$1/matrix.md" ]; then
+        { echo; cat "$1/matrix.md"; } >> "$1/summary.md"
+    else
+        printf '\n# Natural spawning against Vanilla (spawn matrix)\n\nNot run: %s\n' \
+            "$(tail -n 3 "$1/matrix.log" | tr '\n' ' ')" >> "$1/summary.md"
+    fi
+    [ $rc = 0 ] && return 0
+    [ "${ARENA_DIFF_SIGNAL:-1}" = 1 ] && command -v soulshale-signal >/dev/null || return 1
+    if [ $rc = 1 ]; then
+        python3 -I - "$1/matrix.json" <<'PY' | while IFS=$'\t' read -r key title text; do
+import json, sys
+d = json.load(open(sys.argv[1]))
+for r in d["rows"] + d["packs"]:
+    if r["differs"] and not r.get("known") and r.get("band", "all") == "all":
+        what = "pack size" if "groups" in r else "spawns"
+        print(f"bots:spawn-matrix:{r['case']}:{r['phase']}:{r['type']}:{what}\t"
+              f"Natural {what} differ from Vanilla: {r['type']} in {r['case']} ({r['phase']})\t"
+              f"Soulshale {r['soulshale']} / Vanilla {r['vanilla']}")
+for c in d["cases"]:
+    got = {k: "passed" in v for k, v in c.get("biome_check", {}).items()}
+    if len(set(got.values())) > 1:
+        print(f"bots:spawn-matrix:{c['name']}:biome\tBiome differs from Vanilla at the {c['name']} case\t{c['biome_check']}")
+PY
+            soulshale-signal --file "$1/matrix.md" error bots diff "$key" "$title" "$text" || true
+        done
+    else
+        soulshale-signal --file "$1/matrix.log" error bots diff "bots:spawn-matrix:error" \
+            "Spawn matrix against Vanilla could not run" "$(tail -c 300 "$1/matrix.log")" || true
+    fi
+    return 1
+}
+
 # Fetches the newest $REF and installs its scripts and scenarios with its own pair.sh.
 cmd_update() {
     if [ -d "$SRC/.git" ]; then
@@ -321,6 +365,11 @@ cmd_run() {
         cmd_down
         spawns "$out" || rc=1
     fi
+    if [ "${ARENA_DIFF_SPAWN_MATRIX:-1}" = 1 ]; then
+        cmd_down
+        chown "$USER_NAME:" "$out"
+        spawn_matrix "$out" || rc=1
+    fi
     cat "$out/summary.md" 2>/dev/null || true
     ln -sfn "$stamp" "$OUT/latest"
     # Keep the newest 30 runs.
@@ -334,6 +383,8 @@ cmd_sync() {
     install -m 755 "$HERE/pair.sh" "$DIR/pair.sh"
     install -m 644 "$HERE/diff.py" "$DIR/diff.py"
     install -m 644 "$HERE/spawns.py" "$DIR/spawns.py"
+    install -m 644 "$HERE/spawn_matrix.py" "$DIR/spawn_matrix.py"
+    install -m 644 "$HERE/spawn_known.toml" "$DIR/spawn_known.toml"
     install -m 644 "$VERSIONS" "$DIR/versions.py"
     rm -f "$DIR/scenarios/"*.toml
     install -m 644 "$HERE/../../scenarios/diff/"*.toml "$DIR/scenarios/"

@@ -481,7 +481,18 @@ Minecraft versions. The arena and the scenario runner check the same. After the 
 `scripts/diff/spawns.py` compares natural monster spawning: fresh normal worlds of one seed for
 Soulshale's `balanced` and `performance` profiles and Vanilla, two idle creative bots 400 blocks
 apart at midnight, monsters killed and then counted every 20 s for 6 minutes; a profile whose
-mean count falls below 80 % of Vanilla's (`--tolerance 0.2`) makes the run red.
+mean count falls below 80 % of Vanilla's (`--tolerance 0.2`) makes the run red. Then
+`scripts/diff/spawn_matrix.py` checks all natural spawning of the `vanilla` profile: it reads
+every biome's spawn list and the structures' spawn overrides from the Vanilla jar, lets Vanilla
+`/locate` one spot per distinct list (cave biomes at their depth, Nether and End included) and
+per structure (fortress, monument, pillager outpost, swamp hut; ancient city and trial chambers
+spawn nothing), and puts one idle creative bot on each spot on both servers, 14 spots at a time.
+It counts the animals of chunk generation, then for a full-moon night, a new-moon night and a
+day counts and kills every natural mob after each window of exactly 100 game ticks
+(`/tick step`, 12 windows; type, height band, slime chunks, pack sizes); a count far outside
+the noise (`--z 5`) and off by more than half (`--ratio 1.5`) is a finding unless
+`spawn_known.toml` registers it, and a case that could not be located or whose bot left its
+spot fails the run.
 
 ## Inventory and food
 

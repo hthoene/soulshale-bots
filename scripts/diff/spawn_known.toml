@@ -1,0 +1,11 @@
+# Known differences of the spawn matrix (spawn_matrix.py): a difference that matches an entry
+# stays in the report as known instead of making the run red. Each entry names its cause and
+# owner; remove it when the cause is fixed. `case` (a case name: the first biome of a spawn list
+# or a structure), `phase` (gen, night_full, night_new, day) and `type` (an entity type without
+# namespace, or slime@slime_chunk) default to "*".
+#
+# [[known]]
+# case = "lush_caves"
+# type = "axolotl"
+# cause = "..."
+# owner = "..."
