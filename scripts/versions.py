@@ -165,13 +165,14 @@ def cmd_check(args):
                 servers[name] = str(e)
     if reachable_only:
         servers = {n: v for n, v in servers.items() if not isinstance(v, str)}
-        if not servers:
+        if not servers and not (pin and protocols):
             return "versions: no server answered, not checked"
     found = mismatches(pin, servers, protocols)
     if found:
         raise Mismatch("\n".join(found))
-    speaks = ", ".join(f"{n} {v['name']} ({v['protocol']})" for n, v in servers.items())
-    return f"versions: {speaks}" + "".join(f", {n} protocol {p}" for n, p in protocols.items())
+    speaks = [f"{n} {v['name']} ({v['protocol']})" for n, v in servers.items()]
+    speaks += [f"{n} protocol {p}" for n, p in protocols.items()]
+    return "versions: " + ", ".join(speaks)
 
 
 def main(argv):
