@@ -13,6 +13,9 @@
 # replay worker runs, so the recordings are handed on after all scenarios of a run; the server
 # has no tick watchdog, a frozen tick is no crash).
 #
+# Before the scenarios the server and the bots must run the Minecraft version the Soulshale build
+# is pinned to (`versions.py`, as the arena); a mismatch fails the run with it.
+#
 # Usage (as root):  scenarios.sh install | run [name...] | submit | status
 # Configuration: /etc/soulbot-arena.conf (as arena.sh), plus:
 #   ARENA_SCENARIO_PORT, ARENA_SCENARIO_SEED, ARENA_SCENARIO_SUBMIT_URL (replay queue),
@@ -38,6 +41,8 @@ SOULBOT=${ARENA_SCENARIO_SOULBOT:-$BASE/bin/soulbot}
 OUT=$STATE/scenarios
 PREFIX=Scenario
 MAX_BOTS=8
+VERSIONS=$BASE/versions.py
+[ -f "$VERSIONS" ] || VERSIONS=$(cd "$(dirname "$0")" && pwd)/../versions.py
 
 log() { echo "[scenarios] $*"; }
 names() { for i in $(seq 1 $MAX_BOTS); do echo "$PREFIX$i"; done; }
@@ -259,7 +264,17 @@ cmd_run() {
         files=("$BASE"/scenarios/*.toml)
     fi
     collect
-    local failed=() name why
+    local failed=() name why pin ok=false
+    pin=$(python3 -I "$VERSIONS" pin "$BASE/soulshale/soulshale" "$BASE/pins") || { log "FAILED: $pin"; exit 1; }
+    # A server started just now gets two minutes to answer.
+    for _ in $(seq 60); do
+        why=$(python3 -I "$VERSIONS" check --pin "$pin" --protocol "bots=$("$SOULBOT" protocol 2>&1 | head -n 1)" \
+            "soulshale=127.0.0.1:$PORT") && { ok=true; break; }
+        [[ $why == *"did not answer"* ]] || break
+        sleep 2
+    done
+    $ok || { log "FAILED: $why"; exit 1; }
+    log "$why"
     for f in "${files[@]}"; do
         name=$(basename "$f" .toml)
         log "scenario $name"

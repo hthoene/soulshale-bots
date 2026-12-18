@@ -473,7 +473,11 @@ probe and cause). `scripts/diff/pair.sh` sets up the closed pair on a Linux host
 arena: `run [names]` makes both worlds fresh from one seed (flat, no structures, peaceful),
 starts both servers and control APIs, plays the catalogue and stops everything; `install` runs
 that nightly and sends every new difference with `soulshale-signal` where it exists; `hold`
-keeps a pair up to write new scenarios against.
+keeps a pair up to write new scenarios against. The Vanilla side runs the server jar that the
+Soulshale binary's commit pins (its `data/vanilla/version.toml`, fetched and SHA-1 checked by
+`scripts/versions.py`), and before any scenario both servers' status pings and
+`soulbot protocol` must match that pin; a mismatch makes the run red instead of comparing two
+Minecraft versions. The arena and the scenario runner check the same.
 
 ## Inventory and food
 

@@ -43,6 +43,8 @@ YIELD_UNIT=${ARENA_YIELD_UNIT:-}
 YIELD_PERCENT=${ARENA_YIELD_PERCENT:-5}
 SLICE=soulbot-arena.slice
 SELF=$BASE/arena.sh
+VERSIONS=$BASE/versions.py
+[ -f "$VERSIONS" ] || VERSIONS=$(cd "$(dirname "$0")" && pwd)/../versions.py
 
 log() { echo "[arena] $*"; }
 bots() { for i in $(seq 1 "$BOTS"); do printf 'Arena%02d\n' "$i"; done; }
@@ -229,6 +231,7 @@ cmd_install() {
     id "$USER_NAME" >/dev/null 2>&1 || useradd --system --home-dir "$STATE" --shell /usr/sbin/nologin "$USER_NAME"
     mkdir -p "$BASE/bin" "$BASE/soulshale" "$BASE/vanilla" "$STATE/reports" "$STATE/findings" "$STATE/archive"
     install -m 755 "$0" "$SELF"
+    [ "$VERSIONS" = "$BASE/versions.py" ] || install -m 644 "$VERSIONS" "$BASE/versions.py"
     [ -n "$VANILLA_JAR" ] && install -m 644 "$VANILLA_JAR" "$BASE/vanilla/server.jar"
     [ -x "$BASE/bin/soulbot" ] || { log "put the soulbot binary into $BASE/bin/soulbot first"; exit 1; }
     [ -f "$BASE/vanilla/server.jar" ] || { log "set ARENA_VANILLA_JAR"; exit 1; }
@@ -277,11 +280,38 @@ cmd_reset() {
     log "reset: seed $seed"
 }
 
+# Vanilla follows the pin of the Soulshale build (the data/vanilla/version.toml of its commit,
+# its server jar SHA-1 checked), and both servers and the bots must run that version: a
+# mismatch goes to $STATE/versions-mismatch (the report compares nothing while it is there)
+# and, where it exists, to soulshale-signal. A frozen server (yield) is not checked.
+follow_pin() {
+    local pin jar why
+    if ! pin=$(python3 -I "$VERSIONS" pin "$BASE/soulshale/soulshale" "$BASE/pins") ||
+        ! jar=$(python3 -I "$VERSIONS" jar "$pin" "$BASE/jars"); then
+        why="${jar:-$pin}"
+    elif ! cmp -s "$jar" "$BASE/vanilla/server.jar"; then
+        install -o "$USER_NAME" -m 644 "$jar" "$BASE/vanilla/server.jar"
+        log "Vanilla follows the pin: $(basename "$jar")"
+        [ -f "$STATE/seed" ] && systemctl restart soulbot-arena-vanilla
+        return 0
+    elif why=$(python3 -I "$VERSIONS" check --pin "$pin" --reachable-only \
+        --protocol "bots=$("$BASE/bin/soulbot" protocol 2>&1 | head -n 1)" \
+        "soulshale=127.0.0.1:$SOULSHALE_PORT" "vanilla=127.0.0.1:$VANILLA_PORT"); then
+        rm -f "$STATE/versions-mismatch"
+        return 0
+    fi
+    log "$why"
+    echo "$why" > "$STATE/versions-mismatch"
+    command -v soulshale-signal > /dev/null || return 0
+    soulshale-signal --file "$STATE/versions-mismatch" error bots arena "bots:arena:versions" \
+        "Bot arena: the sides do not run the pinned Minecraft version" "${why:0:600}" || true
+}
+
 # Takes over a new Soulshale build from SOULSHALE_SOURCE (only one that runs `--version`).
 cmd_update() {
     [ -n "$SOULSHALE_SOURCE" ] && [ -x "$SOULSHALE_SOURCE" ] || return 0
     local dst=$BASE/soulshale/soulshale
-    cmp -s "$SOULSHALE_SOURCE" "$dst" && return 0
+    cmp -s "$SOULSHALE_SOURCE" "$dst" && { follow_pin; return 0; }
     cp "$SOULSHALE_SOURCE" "$dst.new"
     chmod 755 "$dst.new"
     if ! "$dst.new" --version >/dev/null 2>&1; then
@@ -296,6 +326,7 @@ cmd_update() {
     if [ -f "$STATE/seed" ]; then
         systemctl restart soulbot-arena-soulshale
     fi
+    follow_pin
 }
 
 # Turns RCON on in the running world's server.properties (worlds made before it existed)
@@ -336,6 +367,10 @@ cmd_bot() {
 # findings with their evidence (the failed attempts and hang reports of the failing side).
 cmd_report() {
     local dirs epoch hours r=$STATE/reports
+    if [ -f "$STATE/versions-mismatch" ]; then
+        log "no report: $(cat "$STATE/versions-mismatch")"
+        exit 1
+    fi
     dirs=$(ls -d "$STATE"/bots/*/* 2>/dev/null) || return 0
     epoch=$(cat "$STATE/epoch" 2>/dev/null || date -u +%s)
     hours=$(( ($(date -u +%s) - epoch) / 3600 + 1 ))
@@ -390,6 +425,7 @@ cmd_status() {
     # shellcheck disable=SC2046
     echo "bots active: $(systemctl is-active $(units_of_bots) | grep -c '^active$') of $((BOTS * 2))"
     systemctl show -p FreezerState $SLICE
+    [ ! -f "$STATE/versions-mismatch" ] || cat "$STATE/versions-mismatch"
     [ -f "$STATE/reports/day/latest.md" ] && head -40 "$STATE/reports/day/latest.md"
 }
 

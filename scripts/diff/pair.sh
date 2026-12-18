@@ -6,6 +6,11 @@
 # of `scenarios/diff/` on both at the same time and compares what the bots' clients see.
 # Differences not in `known.toml` are findings: the run is red and, where `soulshale-signal`
 # exists, each is sent as a signal. Results: `$STATE/diff/<time>/{results.jsonl,summary.md}`.
+# Both sides and the bots run the Minecraft version the Soulshale binary is pinned to (the
+# data/vanilla/version.toml of its commit, `versions.py`): the Vanilla jar of that pin is fetched
+# by itself (SHA-1 checked; ARENA_VANILLA_JAR only without a pin, `up` and `hold`), and before
+# any scenario the status pings of both servers and `soulbot protocol` must match the pin, else
+# the run is red with the mismatch (signal `bots:diff:versions`).
 #
 # Usage (as root):  pair.sh install | update | run [name,...] | up | down | status
 #   install  copy the scripts and scenarios to $BASE/diff, nightly timer
@@ -41,6 +46,9 @@ REPO=${ARENA_DIFF_REPO:-https://github.com/hthoene/soulshale-bots.git}
 REF=${ARENA_DIFF_REF:-dev}
 HERE=$(cd "$(dirname "$0")" && pwd)
 DIR=$BASE/diff
+VERSIONS=$HERE/versions.py
+[ -f "$VERSIONS" ] || VERSIONS=$HERE/../versions.py
+PIN=
 SRC=$DIR/src
 RUN=$STATE/diff/pair
 OUT=$STATE/diff
@@ -130,8 +138,18 @@ wait_log() { # name pattern seconds
     return 1
 }
 
+# The pin of the Soulshale binary and its Vanilla jar (PIN, VANILLA_JAR); prints why not.
+resolve_pin() {
+    local pin jar
+    pin=$(python3 -I "$VERSIONS" pin "$SOULSHALE_SOURCE" "$BASE/pins") || { echo "$pin"; return 1; }
+    jar=$(python3 -I "$VERSIONS" jar "$pin" "$BASE/jars") || { echo "$jar"; return 1; }
+    PIN=$pin
+    VANILLA_JAR=$jar
+}
+
 cmd_up() {
     [ -n "$SOULSHALE_SOURCE" ] && [ -x "$SOULSHALE_SOURCE" ] || { log "ARENA_SOULSHALE_SOURCE missing"; exit 1; }
+    [ -n "$PIN" ] || resolve_pin || log "no pin, the Vanilla jar is ARENA_VANILLA_JAR"
     [ -n "$VANILLA_JAR" ] && [ -r "$VANILLA_JAR" ] || { log "ARENA_VANILLA_JAR missing"; exit 1; }
     cmd_down >/dev/null 2>&1 || true
     mkdir -p "$RUN"
@@ -206,6 +224,14 @@ cmd_update() {
     bash "$SRC/scripts/diff/pair.sh" sync
 }
 
+versions_failed() { # out-dir text
+    log "$2"
+    printf '# Differential scenarios not run\n\n%s\n' "$2" > "$1/summary.md"
+    [ "${ARENA_DIFF_SIGNAL:-1}" = 1 ] && command -v soulshale-signal >/dev/null || return 0
+    soulshale-signal --file "$1/summary.md" error bots diff "bots:diff:versions" \
+        "Differential scenarios: the sides do not run the pinned Minecraft version" "${2:0:600}" || true
+}
+
 update_failed() { # log
     log "update from $REPO $REF failed, not running stale scenarios"
     [ "${ARENA_DIFF_SIGNAL:-1}" = 1 ] && command -v soulshale-signal >/dev/null || return 0
@@ -231,8 +257,21 @@ cmd_run() {
     stamp=$(date -u +%Y%m%dT%H%M%SZ)
     out=$OUT/$stamp
     mkdir -p "$out"
+    local why
+    resolve_pin > "$out/versions.log" || {
+        versions_failed "$out" "$(cat "$out/versions.log")"
+        ln -sfn "$stamp" "$OUT/latest"
+        return 1
+    }
     trap cmd_down EXIT
     cmd_up
+    why=$(python3 -I "$VERSIONS" check --pin "$PIN" --protocol "bots=$("$SOULBOT" protocol 2>&1 | head -n 1)" \
+        "soulshale=127.0.0.1:$PORT" "vanilla=127.0.0.1:$((PORT + 1))") || {
+        versions_failed "$out" "$why"
+        ln -sfn "$stamp" "$OUT/latest"
+        return 1
+    }
+    log "$why"
     local sd
     sd=$(scenario_dir)
     python3 -I "$HERE/diff.py" --a "http://127.0.0.1:$((PORT + 2))" --b "http://127.0.0.1:$((PORT + 3))" \
@@ -253,6 +292,7 @@ cmd_sync() {
     mkdir -p "$DIR/scenarios" "$OUT"
     install -m 755 "$HERE/pair.sh" "$DIR/pair.sh"
     install -m 644 "$HERE/diff.py" "$DIR/diff.py"
+    install -m 644 "$VERSIONS" "$DIR/versions.py"
     rm -f "$DIR/scenarios/"*.toml
     install -m 644 "$HERE/../../scenarios/diff/"*.toml "$DIR/scenarios/"
     git -C "$HERE" rev-parse HEAD > "$DIR/COMMIT" 2>/dev/null || echo unknown > "$DIR/COMMIT"
