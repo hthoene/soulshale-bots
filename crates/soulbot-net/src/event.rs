@@ -411,7 +411,7 @@ fn entities(packet: i32, r: &mut Reader<'_>) -> Result<Option<Event>> {
         id::ENTITY_POSITION_SYNC => {
             let s = EntityPositionSync::decode(r)?;
             let p = match s.path {
-                PositionPath::Linear(p) => p,
+                PositionPath::Linear(p) | PositionPath::OneStep(p, _, _) => p,
                 PositionPath::Stepped(steps, _) => match steps.last() {
                     Some((p, _)) => *p,
                     None => return Ok(None),
@@ -659,7 +659,7 @@ fn delta_blocks(delta: &VecDelta) -> [f64; 3] {
         }
     };
     match delta {
-        VecDelta::Linear(d) => add(d),
+        VecDelta::Linear(d) | VecDelta::OneStep(_, d, _) => add(d),
         VecDelta::Stepped(steps, _) => steps.iter().for_each(|(_, d)| add(d)),
     }
     out

@@ -222,7 +222,7 @@ impl Stronghold {
                 .iter()
                 .filter(|&&p| {
                     soulbot_world::BlockView::state(world, p)
-                        .is_some_and(|s| s.value("eye").is_some_and(|v| v == "true"))
+                        .is_some_and(|s| s.value_by_name("eye").is_some_and(|v| v == "true"))
                 })
                 .count();
             ctx.out.decide(format!(
