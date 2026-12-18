@@ -6,6 +6,9 @@
 # of `scenarios/diff/` on both at the same time and compares what the bots' clients see.
 # Differences not in `known.toml` are findings: the run is red and, where `soulshale-signal`
 # exists, each is sent as a signal. Results: `$STATE/diff/<time>/{results.jsonl,summary.md}`.
+# After the scenarios `spawns.py` compares natural monster spawning of Soulshale's `balanced` and
+# `performance` profiles with Vanilla on normal worlds (spawns.md/json in the same folder); a
+# profile that spawns clearly fewer monsters makes the run red too (ARENA_DIFF_SPAWNS=0 skips it).
 # Both sides and the bots run the Minecraft version the Soulshale binary is pinned to (the
 # data/vanilla/version.toml of its commit, `versions.py`): the Vanilla jar of that pin is fetched
 # by itself (SHA-1 checked; ARENA_VANILLA_JAR only without a pin, `up` and `hold`), and before
@@ -209,6 +212,40 @@ PY
     done
 }
 
+# Natural monster spawning of the non-vanilla profiles against Vanilla (spawns.py); appends its
+# table to the summary and signals each profile that spawns clearly fewer monsters.
+spawns() { # out-dir
+    local rc=0
+    chown "$USER_NAME:" "$1"
+    setpriv --reuid="$USER_NAME" --regid="$USER_NAME" --init-groups nice -n 19 \
+        python3 -I "$HERE/spawns.py" --soulshale "$SOULSHALE_SOURCE" --jar "$VANILLA_JAR" \
+        --soulbot "$SOULBOT" --java "$JAVA" --port $((PORT + 6)) --out "$1" > "$1/spawns.log" 2>&1 \
+        || rc=$?
+    if [ -f "$1/spawns.md" ]; then
+        { echo; cat "$1/spawns.md"; } >> "$1/summary.md"
+    else
+        printf '\n# Natural monster spawning against Vanilla\n\nNot run: %s\n' \
+            "$(tail -n 3 "$1/spawns.log" | tr '\n' ' ')" >> "$1/summary.md"
+    fi
+    [ $rc = 0 ] && return 0
+    [ "${ARENA_DIFF_SIGNAL:-1}" = 1 ] && command -v soulshale-signal >/dev/null || return 1
+    if [ $rc = 1 ]; then
+        python3 -I - "$1/spawns.json" <<'PY' | while IFS=$'\t' read -r side text; do
+import json, sys
+for side, r in json.load(open(sys.argv[1]))["result"].items():
+    if not r["ok"]:
+        print(f"{side}\tmean {r['mean']:.1f} monsters against Vanilla's {r['vanilla']:.1f} ({r['ratio']:.0%})")
+PY
+            soulshale-signal --file "$1/spawns.md" error bots diff "bots:spawns:$side" \
+                "Fewer natural monster spawns than Vanilla: $side" "$text" || true
+        done
+    else
+        soulshale-signal --file "$1/spawns.log" error bots diff "bots:spawns:error" \
+            "Monster spawn comparison against Vanilla could not run" "$(tail -c 300 "$1/spawns.log")" || true
+    fi
+    return 1
+}
+
 # Fetches the newest $REF and installs its scripts and scenarios with its own pair.sh.
 cmd_update() {
     if [ -d "$SRC/.git" ]; then
@@ -279,8 +316,12 @@ cmd_run() {
     commit=$(cat "$DIR/COMMIT" 2>/dev/null || echo unknown)
     echo "$commit" > "$out/commit"
     [ -f "$out/summary.md" ] && printf '\nScenarios: soulshale-bots %s\n' "$commit" >> "$out/summary.md"
-    cat "$out/summary.md" 2>/dev/null || true
     [ $rc = 0 ] || signal "$out"
+    if [ "${ARENA_DIFF_SPAWNS:-1}" = 1 ]; then
+        cmd_down
+        spawns "$out" || rc=1
+    fi
+    cat "$out/summary.md" 2>/dev/null || true
     ln -sfn "$stamp" "$OUT/latest"
     # Keep the newest 30 runs.
     ls -1d "$OUT"/20*/ 2>/dev/null | head -n -30 | xargs -r rm -rf
@@ -292,6 +333,7 @@ cmd_sync() {
     mkdir -p "$DIR/scenarios" "$OUT"
     install -m 755 "$HERE/pair.sh" "$DIR/pair.sh"
     install -m 644 "$HERE/diff.py" "$DIR/diff.py"
+    install -m 644 "$HERE/spawns.py" "$DIR/spawns.py"
     install -m 644 "$VERSIONS" "$DIR/versions.py"
     rm -f "$DIR/scenarios/"*.toml
     install -m 644 "$HERE/../../scenarios/diff/"*.toml "$DIR/scenarios/"
