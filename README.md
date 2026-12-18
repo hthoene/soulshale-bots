@@ -494,7 +494,7 @@ the noise (`--z 5`) and off by more than half (`--ratio 1.5`) is a finding unles
 `spawn_known.toml` registers it, and a case that could not be located or whose bot left its
 spot fails the run. Glow squids and bats flip between their cap and none at one spot from run
 to run, so they are judged only in the sum over all cases, which every type also gets
-(paired z of the cases `--all-z 3.5`, `--all-ratio 1.2`). `--control` runs Vanilla against
+and every spawn category (paired z of the cases `--all-z 3.5`, `--all-ratio 1.2`). `--control` runs Vanilla against
 Vanilla instead; with these limits it finds nothing.
 
 ## Inventory and food

@@ -575,12 +575,25 @@ def across_cases(rows, ss, va, args):
     as one), off by more than --all-ratio after the ticks."""
     by = {}
     for r in rows:
-        if r["phase"] != "gen":
-            by.setdefault((r["phase"], r["type"], r["band"]), []).append(r)
+        by.setdefault((r["phase"], r["type"], r["band"]), []).append(r)
+        # And per spawn category (all its types of a case as one count).
+        cat = args.categories.get(r["type"].split("@")[0])
+        if cat and r["band"] == "all":
+            by.setdefault((r["phase"], f"{cat}*", "all"), {})
+    for (phase, t, b), rs in list(by.items()):
+        if t.endswith("*"):
+            per_case = {}
+            for r in rows:
+                if (r["phase"] == phase and r["band"] == "all"
+                        and args.categories.get(r["type"].split("@")[0]) == t[:-1]):
+                    agg = per_case.setdefault(r["case"], {"soulshale": 0, "vanilla": 0})
+                    agg["soulshale"] += r["soulshale"]
+                    agg["vanilla"] += r["vanilla"]
+            by[(phase, t, b)] = list(per_case.values())
     out = []
     for (phase, t, b), rs in sorted(by.items()):
         sa, sv = sum(r["soulshale"] for r in rs), sum(r["vanilla"] for r in rs)
-        ta, tb = ss.ticks.get(phase, 1), va.ticks.get(phase, 1)
+        ta, tb = (1, 1) if phase == "gen" else (ss.ticks.get(phase, 1), va.ticks.get(phase, 1))
         diffs = [r["soulshale"] - r["vanilla"] * ta / max(tb, 1) for r in rs]
         q = math.sqrt(sum(d * d for d in diffs))
         z = sum(diffs) / q if q else 0.0
@@ -742,6 +755,7 @@ def main():
     except (OSError, RuntimeError) as e:
         print(f"spawn matrix failed: {e}", file=sys.stderr)
         return 2
+    args.categories = {t: cat for c in cases for cat, ts in c["spawns"].items() for t in ts}
     rows, pack_rows = verdict(sides, args, load_known(args.known))
     md = report(cases, spots, sides, rows, pack_rows, args, time.time() - start)
     with open(os.path.join(args.out, "matrix.json"), "w") as f:
