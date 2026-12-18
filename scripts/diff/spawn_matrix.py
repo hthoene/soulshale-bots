@@ -11,11 +11,17 @@ blocks apart, so each idle creative bot has its own spawning area. Soulshale (on
 
 Phases (both servers in step, ticks frozen while they are counted):
 - gen: by day, the animals (creature category) within 80 blocks of each bot once the chunks
-  around it are generated: those of chunk generation, and a few of natural spawning.
+  around it are generated: those of chunk generation, and a few of natural spawning. Before
+  it, ticks frozen, both servers wait until no more mobs appear (chunks still being generated
+  bring theirs), so that a slower generation neither lowers the gen count nor adds its late
+  animals to the first phase; what still appeared is kept (`settle` in matrix.json).
 - night_full (midnight, full moon), night_new (midnight, new moon: swamp slimes) and day:
   --windows windows of exactly --window-ticks game ticks on both sides (`/tick step`); after
   each the natural mobs of each dimension are counted (type, height band, slime chunk, packs)
-  and killed, so the next window measures the spawn rate again from zero.
+  and killed, so the next window measures the spawn rate again from zero. Each window's counts
+  per spawn category and distance from the bot are kept (`windows` in matrix.json, window 0 is
+  what the kill at the phase start cleared), with whether it held a tick of creature spawning
+  (game time % 400 == 0): animals in the other windows did not come from natural spawning.
 
 A count differs when it is far outside the noise
 (|z| >= --z under a Poisson model widened by the window-to-window dispersion, i.e. packs) and
@@ -56,6 +62,12 @@ STRUCTURES = {"fortress": ("the_nether", 64), "monument": ("overworld", 50),
 BANDS = {"overworld": [-64, 0, 40, 63, 100], "the_nether": [0, 32, 64, 96],
          "the_end": [0, 50, 80]}
 GEN_RADIUS = 80
+# Distance bins of the window log: natural spawning keeps 24 blocks from a player and despawns
+# beyond 128.
+DIST_BINS = [(0, "<24"), (24, "24-79"), (80, "80-127"), (128, "128+")]
+SETTLE_POLL = 5
+SETTLE_QUIET = 15
+SETTLE_MAX = 300
 PACK_LINK = 12.0
 # Per spot, these flip between their cap and none from run to run (Vanilla against Vanilla:
 # 0 against 40-70 glow squids, 28 against 0 bats at one spot), so only their sum over all
@@ -308,8 +320,10 @@ def packs(points):
 class Side:
     """One server of the pair: its RCON, bots, spots and counts."""
 
-    def __init__(self, name, rcon, bots, seed):
-        self.name, self.r, self.bots, self.seed = name, rcon, bots, seed
+    def __init__(self, name, rcon, bots, seed, cats):
+        self.name, self.r, self.bots, self.seed, self.cats = name, rcon, bots, seed, cats
+        self.window_log = []  # per batch, phase and window: counts per category and distance
+        self.settle = []     # per batch: mobs per category while waiting for generation
         self.counts = {}   # (case, phase, type, band) -> list of per-window counts
         self.packs = {}    # (case, phase, type) -> group sizes
         self.ticks = {}    # phase -> game ticks counted
@@ -332,8 +346,9 @@ class Side:
                          "nbt=!{Health:0.0f}] run data get entity @s Pos")
         return [(float(a), float(b), float(c)) for a, b, c in POS.findall(out)]
 
-    def census(self, cases, types, phase, radius=None, kill=True):
-        """Counts (and kills) every natural mob of each dimension, assigned to the nearest bot."""
+    def census(self, cases, types, phase, radius=None, kill=True, log=None):
+        """Counts (and kills) every natural mob of each dimension, assigned to the nearest bot;
+        `log` gets the counts per spawn category and distance from the bot."""
         here = self.bot_positions()
         found = {}
         for dim, ts in types.items():
@@ -351,6 +366,12 @@ class Side:
                         if radius is None:
                             self.stray[t] = self.stray.get(t, 0) + 1
                         continue
+                    if log is not None:
+                        cat = self.cats.get(t, "other")
+                        log["counts"][cat] = log["counts"].get(cat, 0) + 1
+                        bins = log["dist"].setdefault(cat, {})
+                        b = [n for lo, n in DIST_BINS if dist >= lo][-1]
+                        bins[b] = bins.get(b, 0) + 1
                     name = t
                     if t == "slime" and p[1] < 40 and dim == "overworld" and slime_chunk(
                             self.seed, math.floor(p[0]) >> 4, math.floor(p[2]) >> 4):
@@ -407,6 +428,30 @@ def settle(sides, cases, spots, deadline):
                         f"positioned over motion_blocking run tp {b} ~ ~ ~")
 
 
+def await_generation(sides, cases, types, batch):
+    """Ticks frozen (no spawning), polls the mobs near the bots until none appeared for
+    SETTLE_QUIET seconds on both sides: what chunks still being generated bring."""
+    polls = {s.name: [] for s in sides}
+    start = time.time()
+    while True:
+        for s in sides:
+            log = {"counts": {}, "dist": {}}
+            s.census(cases, types, "settle", radius=160, kill=False, log=log)
+            polls[s.name].append([round(time.time() - start), sum(log["counts"].values()),
+                                  log["counts"]])
+        quiet = all(len(p) * SETTLE_POLL > SETTLE_QUIET
+                    and all(q[1] == p[-1][1] for q in p[-1 - SETTLE_QUIET // SETTLE_POLL:])
+                    for p in polls.values())
+        if quiet or time.time() - start > SETTLE_MAX:
+            break
+        time.sleep(SETTLE_POLL)
+    for s in sides:
+        p = polls[s.name]
+        late = {c: n - p[0][2].get(c, 0) for c, n in p[-1][2].items() if n != p[0][2].get(c, 0)}
+        s.settle.append({"batch": batch, "quiet": quiet, "seconds": p[-1][0], "first": p[0][2],
+                         "last": p[-1][2], "late": late, "polls": [q[:2] for q in p]})
+
+
 def at_spot(side, cases, spots):
     """The cases whose bot left its spot (fell into the void, died, was moved)."""
     off = []
@@ -426,9 +471,12 @@ def run_phase(sides, cases, types, phase, daytime, args):
     for s in sides:
         s.r.cmd("tick freeze")
         s.r.cmd(f"time set {daytime}")
-        s.census(cases, types, phase)  # clears the mobs of before
+        log = {"batch": args.batch_index, "phase": phase, "window": 0, "from": None, "to": None,
+               "spawn_tick": None, "counts": {}, "dist": {}}
+        s.census(cases, types, phase, log=log)  # clears the mobs of before
+        s.window_log.append(log)
         s.windows[phase] = args.windows
-    for _ in range(args.windows):
+    for w in range(1, args.windows + 1):
         marks = [s.gametime() for s in sides]
         for s in sides:
             s.r.cmd(f"tick step {args.window_ticks}")
@@ -439,8 +487,12 @@ def run_phase(sides, cases, types, phase, daytime, args):
                     raise RuntimeError(f"{s.name}: tick step did not finish")
                 time.sleep(0.5)
         for s, mark in zip(sides, marks):
-            s.ticks[phase] = s.ticks.get(phase, 0) + s.gametime() - mark
-            s.add(phase, s.census(cases, types, phase), keys)
+            now = s.gametime()
+            s.ticks[phase] = s.ticks.get(phase, 0) + now - mark
+            log = {"batch": args.batch_index, "phase": phase, "window": w, "from": mark,
+                   "to": now, "spawn_tick": now // 400 > mark // 400, "counts": {}, "dist": {}}
+            s.add(phase, s.census(cases, types, phase, log=log), keys)
+            s.window_log.append(log)
     # Windows without a mob of a key count as zero.
     for s in sides:
         for k in keys:
@@ -453,6 +505,9 @@ def run_batch(sides, cases, spots, args):
         s.bots = [f"Sm_{i + 1}" for i in range(len(cases))]
     settle(sides, cases, spots, time.time() + 900)
     time.sleep(20)
+    for s in sides:
+        s.r.cmd("tick freeze")
+    await_generation(sides, cases, types_by_dim(cases), args.batch_index)
     # Same biome at each spot on both sides (the world generation underneath the cases).
     for c in cases:
         p = spots[c["name"]]
@@ -509,7 +564,8 @@ def run(args, work, cases, spots):
                  "--count", str(size), "--stagger-ms", "300", "--goal", "idle",
                  "--no-reflexes", "--no-humanlike", "--view-distance", "7", "--quiet"],
                 stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT))
-        sides = [Side(side, r, names, int(args.seed)) for (side, _, _), r in zip(sides_spec, rcons)]
+        sides = [Side(side, r, names, int(args.seed), args.categories)
+                 for (side, _, _), r in zip(sides_spec, rcons)]
         for s in sides:
             s.log, s.off = [], []
             while not set(names) <= set(re.findall(r"\w+", s.r.cmd("list"))):
@@ -517,6 +573,7 @@ def run(args, work, cases, spots):
                     raise RuntimeError(f"{s.name}: the bots did not join")
                 time.sleep(3)
         for i in range(0, len(cases), size):
+            args.batch_index = i // size
             run_batch(sides, cases[i:i + size], spots, args)
         cases.extend(skipped)
         return sides
@@ -711,7 +768,47 @@ def report(cases, spots, sides, rows, pack_rows, args, elapsed):
             lines += ["", f"NOT COMPARED, bot off its spot on {s.name}: {', '.join(s.off)}"]
     if ss.stray or va.stray:
         lines += ["", f"Mobs far from every bot: Soulshale {ss.stray}, Vanilla {va.stray}"]
-    return "\n".join(lines) + "\n"
+    return "\n".join(lines + window_report(ss, va, args)) + "\n"
+
+
+def window_report(ss, va, args):
+    """Per phase and spawn category: what the kill at the phase start cleared, the counts of the
+    windows with and without a tick of creature spawning, and each window summed over batches."""
+    lines = ["", "## Per window", "",
+             "Ticks frozen before the gen count, mobs that still appeared near the bots (chunks "
+             "still being generated): "
+             + "; ".join(f"{s.name} {sum_late(s)} in {[x['seconds'] for x in s.settle]} s"
+                         + ("" if all(x["quiet"] for x in s.settle) else " (NOT settled)")
+                         for s in (ss, va)), "",
+             "Soulshale / Vanilla. Start: cleared by the kill at the phase start. Spawn tick: "
+             "windows holding a tick with game time % 400 == 0 (creature spawning).", "",
+             "| phase | category | start | spawn tick | other windows | windows 1.."
+             f"{args.windows} |", "|---|---|---|---|---|---|"]
+    table = {}
+    for i, s in enumerate((ss, va)):
+        for w in s.window_log:
+            for cat, n in w["counts"].items():
+                t = table.setdefault((w["phase"], cat), {"start": [0, 0], "tick": [0, 0],
+                                                         "other": [0, 0], "by": {}})
+                key = "start" if w["window"] == 0 else "tick" if w["spawn_tick"] else "other"
+                t[key][i] += n
+                if w["window"]:
+                    t["by"].setdefault(w["window"], [0, 0])[i] += n
+    order = {p: i for i, (p, _) in enumerate(PHASES)}
+    for (phase, cat), t in sorted(table.items(), key=lambda kv: (order[kv[0][0]], kv[0][1])):
+        by = " ".join(f"{a}/{b}" for a, b in (t["by"].get(w, [0, 0])
+                                              for w in range(1, args.windows + 1)))
+        lines.append(f"| {phase} | {cat} | {t['start'][0]}/{t['start'][1]} | "
+                     f"{t['tick'][0]}/{t['tick'][1]} | {t['other'][0]}/{t['other'][1]} | {by} |")
+    return lines
+
+
+def sum_late(side):
+    out = {}
+    for x in side.settle:
+        for c, n in x["late"].items():
+            out[c] = out.get(c, 0) + n
+    return out
 
 
 def main():
@@ -750,18 +847,20 @@ def main():
     shutil.rmtree(work, ignore_errors=True)
     os.makedirs(work)
     spots = {}
+    args.categories = {t: cat for c in cases for cat, ts in c["spawns"].items() for t in ts}
     try:
         sides = run(args, work, cases, spots)
     except (OSError, RuntimeError) as e:
         print(f"spawn matrix failed: {e}", file=sys.stderr)
         return 2
-    args.categories = {t: cat for c in cases for cat, ts in c["spawns"].items() for t in ts}
     rows, pack_rows = verdict(sides, args, load_known(args.known))
     md = report(cases, spots, sides, rows, pack_rows, args, time.time() - start)
     with open(os.path.join(args.out, "matrix.json"), "w") as f:
         json.dump({"cases": cases, "spots": spots, "rows": rows, "packs": pack_rows,
                    "ticks": {s.name: s.ticks for s in sides},
                    "stray": {s.name: s.stray for s in sides},
+                   "windows": {s.name: s.window_log for s in sides},
+                   "settle": {s.name: s.settle for s in sides},
                    "off": {s.name: s.off for s in sides},
                    "setup": {s.name: s.log for s in sides}}, f, indent=1)
     with open(os.path.join(args.out, "matrix.md"), "w") as f:
