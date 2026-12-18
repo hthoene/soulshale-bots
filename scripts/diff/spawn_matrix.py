@@ -57,6 +57,11 @@ BANDS = {"overworld": [-64, 0, 40, 63, 100], "the_nether": [0, 32, 64, 96],
          "the_end": [0, 50, 80]}
 GEN_RADIUS = 80
 PACK_LINK = 12.0
+# Per spot, these flip between their cap and none from run to run (Vanilla against Vanilla:
+# 0 against 40-70 glow squids, 28 against 0 bats at one spot), so only their sum over all
+# cases is judged.
+NOISY = {"glow_squid", "bat"}
+ALL = "all-cases"
 POS = re.compile(r"entity data: \[(-?[\d.E-]+)d, (-?[\d.E-]+)d, (-?[\d.E-]+)d\]")
 PLAYER_POS = re.compile(r"(\w+) has the following entity data: "
                         r"\[(-?[\d.E-]+)d, (-?[\d.E-]+)d, (-?[\d.E-]+)d\]")
@@ -217,7 +222,7 @@ def start_server(args, work, side, port, rcon):
         f.write(properties(port, rcon, args.seed))
     with open(os.path.join(d, "eula.txt"), "w") as f:
         f.write("eula=true\n")
-    if side == "vanilla":
+    if side.startswith("vanilla"):
         shutil.copy(args.jar, os.path.join(d, "server.jar"))
         cmd = [args.java, f"-Xmx{args.vanilla_heap}", "-jar", "server.jar", "nogui"]
         env = None
@@ -473,7 +478,9 @@ def run_batch(sides, cases, spots, args):
 
 
 def run(args, work, cases, spots):
-    sides_spec = [(f"soulshale-{args.profile}", args.port, args.port + 1),
+    # --control puts a second Vanilla server in Soulshale's place: the noise of the comparison.
+    first = "vanilla-control" if args.control else f"soulshale-{args.profile}"
+    sides_spec = [(first, args.port, args.port + 1),
                   ("vanilla", args.port + 2, args.port + 3)]
     procs = []
     try:
@@ -562,6 +569,28 @@ def known_for(known, case, phase, t):
     return None
 
 
+def across_cases(rows, ss, va, args):
+    """Per phase, type and height band, the sum over all cases: z of the paired differences
+    of the cases (each case is one sample, so a spot that flips between cap and none weighs
+    as one), off by more than --all-ratio after the ticks."""
+    by = {}
+    for r in rows:
+        if r["phase"] != "gen":
+            by.setdefault((r["phase"], r["type"], r["band"]), []).append(r)
+    out = []
+    for (phase, t, b), rs in sorted(by.items()):
+        sa, sv = sum(r["soulshale"] for r in rs), sum(r["vanilla"] for r in rs)
+        ta, tb = ss.ticks.get(phase, 1), va.ticks.get(phase, 1)
+        diffs = [r["soulshale"] - r["vanilla"] * ta / max(tb, 1) for r in rs]
+        q = math.sqrt(sum(d * d for d in diffs))
+        z = sum(diffs) / q if q else 0.0
+        ratio = ((sa + 0.5) / max(ta, 1)) / ((sv + 0.5) / max(tb, 1))
+        out.append({"case": ALL, "phase": phase, "type": t, "band": b, "soulshale": sa,
+                    "vanilla": sv, "z": round(z, 2), "ratio": round(ratio, 3),
+                    "differs": abs(z) >= args.all_z and max(ratio, 1 / ratio) >= args.all_ratio})
+    return out
+
+
 def verdict(sides, args, known):
     ss, va = sides
     rows = []
@@ -584,11 +613,14 @@ def verdict(sides, args, known):
         tb = va.ticks.get(phase, 1) if phase != "gen" else 1
         z, ratio, differs = compare(a, v, ta, tb, args.z, args.ratio)
         row = {"case": case, "phase": phase, "type": t, "band": b, "soulshale": sum(a),
-               "vanilla": sum(v), "z": round(z, 2), "ratio": round(ratio, 3), "differs": differs}
-        if differs:
-            k = known_for(known, case, phase, t)
-            row["known"] = k.get("cause") if k else None
+               "vanilla": sum(v), "z": round(z, 2), "ratio": round(ratio, 3),
+               "differs": differs and t not in NOISY}
         rows.append(row)
+    rows += across_cases(rows, ss, va, args)
+    for row in rows:
+        if row["differs"]:
+            k = known_for(known, row["case"], row["phase"], row["type"])
+            row["known"] = k.get("cause") if k else None
     pack_rows = []
     for key in sorted(set(ss.packs) | set(va.packs)):
         a, v = ss.packs.get(key, []), va.packs.get(key, [])
@@ -624,7 +656,8 @@ def report(cases, spots, sides, rows, pack_rows, args, elapsed):
              f">= {args.separation} blocks apart), phases gen + {', '.join(p for p, _ in PHASES)} "
              f"of {args.windows} x {args.window_ticks} ticks, batches of {args.batch}, "
              f"|z| >= {args.z} and rate "
-             f"ratio >= {args.ratio}. Run time {elapsed / 60:.0f} min. Ticks counted: "
+             f"ratio >= {args.ratio} per case ({', '.join(sorted(NOISY))} only summed); "
+             f"summed over all cases |z| >= {args.all_z} and ratio >= {args.all_ratio}. Run time {elapsed / 60:.0f} min. Ticks counted: "
              + ", ".join(f"{p} {ss.ticks.get(p, 0)}/{va.ticks.get(p, 0)}" for p, _ in PHASES)
              + " (Soulshale/Vanilla).", ""]
     lines += [f"**{len(found)} findings, {len(pfound)} pack findings, {len(biome)} biome "
@@ -670,7 +703,7 @@ def report(cases, spots, sides, rows, pack_rows, args, elapsed):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--soulshale", required=True)
+    ap.add_argument("--soulshale", default="")
     ap.add_argument("--jar", required=True)
     ap.add_argument("--soulbot", required=True)
     ap.add_argument("--out", required=True)
@@ -685,10 +718,16 @@ def main():
     ap.add_argument("--separation", type=int, default=320)
     ap.add_argument("--z", type=float, default=5.0)
     ap.add_argument("--ratio", type=float, default=1.5)
+    ap.add_argument("--all-z", type=float, default=3.5)
+    ap.add_argument("--all-ratio", type=float, default=1.2)
     ap.add_argument("--only", default="")
+    ap.add_argument("--control", action="store_true",
+                    help="compare Vanilla with Vanilla (calibrates --z and --ratio)")
     ap.add_argument("--known", default=os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                                     "spawn_known.toml"))
     args = ap.parse_args()
+    if not args.soulshale and not args.control:
+        ap.error("--soulshale is required unless --control")
     start = time.time()
     biomes, dims, overrides = vanilla_data(args.jar)
     cases = cases_from(biomes, dims, overrides)

@@ -492,7 +492,10 @@ day counts and kills every natural mob after each window of exactly 100 game tic
 (`/tick step`, 12 windows; type, height band, slime chunks, pack sizes); a count far outside
 the noise (`--z 5`) and off by more than half (`--ratio 1.5`) is a finding unless
 `spawn_known.toml` registers it, and a case that could not be located or whose bot left its
-spot fails the run.
+spot fails the run. Glow squids and bats flip between their cap and none at one spot from run
+to run, so they are judged only in the sum over all cases, which every type also gets
+(paired z of the cases `--all-z 3.5`, `--all-ratio 1.2`). `--control` runs Vanilla against
+Vanilla instead; with these limits it finds nothing.
 
 ## Inventory and food
 
