@@ -261,6 +261,8 @@ enum Cmd {
     },
     /// List the goal types.
     Goals,
+    /// Print the protocol version the bots speak (what a comparison checks against the servers').
+    Protocol,
 }
 
 fn main() {
@@ -448,6 +450,10 @@ async fn run(cmd: Cmd) -> Result<(), String> {
             for (name, help) in soulbot_brain::GoalRegistry::default().list() {
                 println!("{name:10} {help}");
             }
+            Ok(())
+        }
+        Cmd::Protocol => {
+            println!("{}", soulshale_protocol::PROTOCOL_VERSION);
             Ok(())
         }
     }
