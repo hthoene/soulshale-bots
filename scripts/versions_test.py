@@ -1,6 +1,7 @@
 """Tests of versions.py (scripts/check.sh runs them)."""
 import json
 import socket
+import tempfile
 import threading
 import unittest
 
@@ -46,6 +47,17 @@ class Versions(unittest.TestCase):
         # The same protocol under another version name is still another version.
         renamed = dict(same, vanilla={"name": "26.4.2", "protocol": 779})
         self.assertEqual(len(versions.mismatches(PIN, renamed, {})), 1)
+
+    def test_bots_are_checked_while_the_servers_are_down(self):
+        down = "soulshale=127.0.0.1:1"
+        self.assertEqual(versions.cmd_check(["--reachable-only", down]), "versions: no server answered, not checked")
+        with tempfile.NamedTemporaryFile("w", suffix=".toml") as pin:
+            pin.write('id = "26.4.1"\nprotocol = 779\n')
+            pin.flush()
+            with self.assertRaises(versions.Mismatch):
+                versions.cmd_check(["--pin", pin.name, "--reachable-only", "--protocol", "bots=778", down])
+            self.assertIn("bots protocol 779", versions.cmd_check(
+                ["--pin", pin.name, "--reachable-only", "--protocol", "bots=779", down]))
 
 
 if __name__ == "__main__":
