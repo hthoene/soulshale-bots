@@ -477,7 +477,11 @@ keeps a pair up to write new scenarios against. The Vanilla side runs the server
 Soulshale binary's commit pins (its `data/vanilla/version.toml`, fetched and SHA-1 checked by
 `scripts/versions.py`), and before any scenario both servers' status pings and
 `soulbot protocol` must match that pin; a mismatch makes the run red instead of comparing two
-Minecraft versions. The arena and the scenario runner check the same.
+Minecraft versions. The arena and the scenario runner check the same. After the scenarios,
+`scripts/diff/spawns.py` compares natural monster spawning: fresh normal worlds of one seed for
+Soulshale's `balanced` and `performance` profiles and Vanilla, two idle creative bots 400 blocks
+apart at midnight, monsters killed and then counted every 20 s for 6 minutes; a profile whose
+mean count falls below 80 % of Vanilla's (`--tolerance 0.2`) makes the run red.
 
 ## Inventory and food
 
