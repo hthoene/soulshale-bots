@@ -27,6 +27,11 @@ COMMAND_GAP = 0.15  # seconds between two commands of one bot
 # Chat announcements that may come in between a command and its reply.
 ANNOUNCEMENT = re.compile(r" has (made the advancement|completed the challenge|reached the goal) ")
 REPLY_TICKS = 6  # ticks to wait for the replies to a command
+# Sent before and after a probe's command: the server runs one player's commands in order, so
+# the replies before this one's are complete however far the server lags behind the bots' clock.
+REPLY_MARK = "seed"
+REPLY_MARK_LINE = re.compile(r"^Seed: ")
+REPLY_SECONDS = 120  # longest wait for the mark's reply
 
 
 class Fail(Exception):
@@ -53,6 +58,20 @@ class Side:
 
     def wait(self, bot, ticks):
         self.call("wait_ticks", bot=bot, ticks=int(ticks), timeout=int(ticks) // 10 + 60)
+
+    def replies(self, bot, since):
+        """System lines after `since` up to the reply of a mark command sent now, and the mark
+        line's number (the `since` of the next reading)."""
+        self.cmd(bot, REPLY_MARK)
+        deadline = time.monotonic() + REPLY_SECONDS
+        while True:
+            lines = self.call("read_chat", bot=bot, since=since, limit=200, kinds=["system"])["lines"]
+            for i, line in enumerate(lines):
+                if REPLY_MARK_LINE.search(line["text"]):
+                    return lines[:i], line["seq"]
+            if time.monotonic() > deadline:
+                raise Fail(f"{self.label}: no reply to `{REPLY_MARK}` within {REPLY_SECONDS} s")
+            time.sleep(0.1)
 
 
 def bot_name(i):
@@ -145,9 +164,11 @@ def rounded(v, prec):
 def probe_command(side, p):
     bot = bot_name(p.get("bot", 0))
     since = side.call("read_chat", bot=bot, limit=1)["last_seq"]
+    # Late replies to the steps before belong to none of this probe's lines.
+    _, since = side.replies(bot, since)
     side.cmd(bot, p["command"])
     side.wait(bot, p.get("ticks", REPLY_TICKS))
-    lines = side.call("read_chat", bot=bot, since=since, limit=50, kinds=["system"])["lines"]
+    lines, _ = side.replies(bot, since)
     out = []
     for line in lines:
         text = line["text"]
@@ -255,7 +276,11 @@ def probe_chat(side, p, since):
         "read_chat", bot=bot, since=since[bot], limit=200, kinds=p.get("kinds", ["system", "actionbar"])
     )["lines"]
     pat = re.compile(p.get("match", ".*"))
-    return [f"{l['kind']}: {l['text']}" for l in lines if pat.search(l["text"])]
+    return [
+        f"{l['kind']}: {l['text']}"
+        for l in lines
+        if pat.search(l["text"]) and not (l["kind"] == "system" and REPLY_MARK_LINE.search(l["text"]))
+    ]
 
 
 PROBES = {
