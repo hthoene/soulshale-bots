@@ -3,7 +3,7 @@
 
 Two `soulbot serve` control APIs (HTTP) are given, one per server (side `a`, usually Soulshale
 with profile `vanilla`, and side `b`, real Vanilla with the same seed). Each scenario file
-(`scenarios/diff/*.toml`) lists steps (commands, direct actions of the bots, waits) and probes
+(`scenarios/diff/*.toml`) lists steps (commands, direct actions of the bots, waits in bot or server ticks) and probes
 (what the bots' clients see: blocks, entities, inventories, player state, chat and the replies
 to commands). Every step runs on both sides at the same time; a step's result (done or failed)
 is compared as well. Values that differ and are not registered in the known list are findings.
@@ -32,6 +32,9 @@ REPLY_TICKS = 6  # ticks to wait for the replies to a command
 REPLY_MARK = "seed"
 REPLY_MARK_LINE = re.compile(r"^Seed: ")
 REPLY_SECONDS = 120  # longest wait for the mark's reply
+# Asked by `wait_server` steps: the server's game time, which advances once per server tick.
+GAME_TIME = "time query gametime"
+GAME_TIME_LINE = re.compile(r"^The game time is (-?\d+) ")
 
 
 class Fail(Exception):
@@ -72,6 +75,27 @@ class Side:
             if time.monotonic() > deadline:
                 raise Fail(f"{self.label}: no reply to `{REPLY_MARK}` within {REPLY_SECONDS} s")
             time.sleep(0.1)
+
+    def game_time(self, bot):
+        """The server's game time once it has handled everything the bot sent before."""
+        since = self.call("read_chat", bot=bot, limit=1)["last_seq"]
+        self.cmd(bot, GAME_TIME)
+        lines, _ = self.replies(bot, since)
+        for line in reversed(lines):
+            m = GAME_TIME_LINE.search(line["text"])
+            if m:
+                return int(m.group(1))
+        raise Fail(f"{self.label}: no reply to `{GAME_TIME}`")
+
+    def wait_server(self, bot, ticks):
+        """Waits until the server has run `ticks` ticks after handling what the bot sent so far
+        (a bot's `wait` counts its own ticks, which run ahead of a lagging server)."""
+        end = self.game_time(bot) + int(ticks)
+        deadline = time.monotonic() + int(ticks) / 20 + REPLY_SECONDS
+        while self.game_time(bot) < end:
+            if time.monotonic() > deadline:
+                raise Fail(f"{self.label}: the server did not run {ticks} ticks within the wait")
+            time.sleep(0.25)
 
 
 def bot_name(i):
@@ -147,6 +171,9 @@ def action(side, a):
 def run_step(side, step):
     if "wait" in step:
         side.wait(bot_name(step.get("bot", 0)), step["wait"])
+        return None
+    if "wait_server" in step:
+        side.wait_server(bot_name(step.get("bot", 0)), step["wait_server"])
         return None
     if "together" in step:
         with cf.ThreadPoolExecutor(len(step["together"])) as ex:
