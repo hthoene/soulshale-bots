@@ -23,7 +23,7 @@ fn frame_block() -> Option<u16> {
 }
 
 fn has_eye(s: BlockState) -> bool {
-    s.value("eye").is_some_and(|v| v == "true")
+    s.value_by_name("eye").is_some_and(|v| v == "true")
 }
 
 /// The goal `end_portal`.

@@ -17,7 +17,7 @@ const TRIES: u32 = 4;
 
 /// Whether `s` is a source block of `fluid` (`water`, `lava`).
 pub fn is_source(s: soulbot_data::BlockState, fluid: &str) -> bool {
-    soulbot_data::block_name(s.block().0) == fluid && s.value("level") == Some("0")
+    soulbot_data::block_name(s.block().0) == fluid && s.value_by_name("level") == Some("0")
 }
 
 /// The point on the surface of the fluid source at `pos` a player looks at to scoop it.

@@ -243,7 +243,7 @@ impl Farm {
 
     /// A crop state at its highest age.
     fn mature(state: soulbot_data::BlockState) -> bool {
-        let Some(age) = state.value("age") else {
+        let Some(age) = state.value_by_name("age") else {
             return false;
         };
         let name = soulbot_data::block_name(state.block().0);
