@@ -10,7 +10,7 @@ setup = [
     "setblock 1101 -60 0 red_bed[part=foot,facing=south]",
     "setblock 1101 -60 1 red_bed[part=head,facing=south]",
 ]
-cleanup = ["difficulty peaceful", "gamerule players_sleeping_percentage 100", "gamerule advance_time true"]
+cleanup = ["difficulty peaceful", "gamerule players_sleeping_percentage 100", "gamerule advance_time true", "time resume"]
 
 [[step]]
 do = "use_on_block"
@@ -46,6 +46,11 @@ do = "use_on_block"
 args = { x = 1101, y = -60, z = 0 }
 [[step]]
 wait = 20
+# The clock stands still (paused) while `advance_time` is on: the night skip still moves it to
+# the wake-up marker, but no time passes with the server's ticks, so both sides read exact values
+# even when one server falls behind the bots' ticks under load.
+[[step]]
+cmd = "time pause"
 [[step]]
 cmd = "gamerule advance_time true"
 [[step]]
@@ -55,7 +60,7 @@ probe = "time_with_one_of_two_asleep"
 kind = "command"
 command = "time query day"
 numbers = true
-tol = 10
+expect = [13000]
 [[step]]
 cmd = "gamerule players_sleeping_percentage 50"
 [[step]]
@@ -65,7 +70,7 @@ probe = "time_after_skip"
 kind = "command"
 command = "time query day"
 numbers = true
-tol = 10
+expect = [0]
 [[step]]
 probe = "messages"
 kind = "chat"
