@@ -162,7 +162,7 @@ impl Bot {
             }
             Action::Interact { entity, hand } => out::interact(*entity, *hand, false),
             Action::Chat(m) => out::chat(m),
-            Action::Command(c) => out::chat_command(c.trim_start_matches('/')),
+            Action::Command(c) => out::chat_command(command_text(c)),
             Action::Respawn => out::respawn(),
             Action::MenuButton(b) => {
                 out::container_button(self.world.menu.as_ref().map_or(0, |m| m.id), *b)
@@ -309,5 +309,22 @@ impl Bot {
         self.sent.on_ground = flags.on_ground;
         self.sent.collision = flags.horizontal_collision;
         Ok(())
+    }
+}
+
+/// The command as the client sends it: one leading slash removed, so `//wand` stays `/wand`.
+pub(super) fn command_text(c: &str) -> &str {
+    c.strip_prefix('/').unwrap_or(c)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::command_text;
+
+    #[test]
+    fn command_text_removes_one_slash_only() {
+        assert_eq!(command_text("/tp a"), "tp a");
+        assert_eq!(command_text("//wand"), "/wand");
+        assert_eq!(command_text("say hi"), "say hi");
     }
 }
