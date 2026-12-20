@@ -1,4 +1,5 @@
 """Tests of versions.py (scripts/check.sh runs them)."""
+import http.server
 import json
 import socket
 import tempfile
@@ -58,6 +59,40 @@ class Versions(unittest.TestCase):
                 versions.cmd_check(["--pin", pin.name, "--reachable-only", "--protocol", "bots=778", down])
             self.assertIn("bots protocol 779", versions.cmd_check(
                 ["--pin", pin.name, "--reachable-only", "--protocol", "bots=779", down]))
+
+    def test_short_commit_shared_by_another_object(self):
+        full = "b77246a3d1c202abe5a30b6c0e3c9c2f021baa72"
+
+        class Repo(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path.startswith("/commits/"):
+                    body = json.dumps([{"sha": "0" * 40}] + ([{"sha": full}] if "main" in self.path else []))
+                elif self.path == f"/{full}/version.toml":
+                    body = 'id = "26.4.1"\nprotocol = 779\n'
+                else:  # the short hash and every other path
+                    self.send_error(404)
+                    return
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(body.encode())
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Repo)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        base = f"http://127.0.0.1:{server.server_port}"
+        try:
+            with tempfile.TemporaryDirectory() as cache:
+                target = versions.Path(cache) / "version.toml"
+                tmp = versions.fetch_pin(full[:7], target, base + "/{commit}/version.toml", base + "/commits/{branch}")
+                self.assertIn("779", tmp.read_text())
+                # Without a lookup the 404 is a failed check, not a version mismatch.
+                with self.assertRaises(versions.CheckFailed) as e:
+                    versions.fetch_pin(full[:7], target, base + "/{commit}/version.toml", None)
+                self.assertTrue(str(e.exception).startswith("version check failed: "), e.exception)
+        finally:
+            server.shutdown()
 
 
 if __name__ == "__main__":

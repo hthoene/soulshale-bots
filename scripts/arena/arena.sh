@@ -282,7 +282,8 @@ cmd_reset() {
 
 # Vanilla follows the pin of the Soulshale build (the data/vanilla/version.toml of its commit,
 # its server jar SHA-1 checked), and both servers and the bots must run that version: a
-# mismatch goes to $STATE/versions-mismatch (the report compares nothing while it is there)
+# mismatch, or a check that cannot be made, goes to $STATE/versions-mismatch (the report
+# compares nothing while it is there)
 # and, where it exists, to soulshale-signal. A frozen server (yield) is not checked.
 follow_pin() {
     local pin jar why
@@ -303,8 +304,10 @@ follow_pin() {
     log "$why"
     echo "$why" > "$STATE/versions-mismatch"
     command -v soulshale-signal > /dev/null || return 0
+    local title="Bot arena: the sides do not run the pinned Minecraft version"
+    [[ "$why" != "version check failed"* ]] || title="Bot arena: the Minecraft versions cannot be checked"
     soulshale-signal --file "$STATE/versions-mismatch" error bots arena "bots:arena:versions" \
-        "Bot arena: the sides do not run the pinned Minecraft version" "${why:0:600}" || true
+        "$title" "${why:0:600}" || true
 }
 
 # Takes over a new Soulshale build from SOULSHALE_SOURCE (only one that runs `--version`).
