@@ -5,7 +5,9 @@ versions unnoticed.
   versions.py pin <soulshale binary> <cache dir>
       The version.toml of the binary's commit (from its `--version` line), fetched from
       $SOULSHALE_PIN_URL ({commit} is replaced; default: the Soulshale repository) into the cache;
-      prints its path. $SOULSHALE_PIN names a version.toml to use instead.
+      prints its path. $SOULSHALE_PIN names a version.toml to use instead. A short commit the
+      repository does not resolve (its prefix is shared by another object) is looked up among the
+      newest commits of its branches.
   versions.py jar <version.toml> <cache dir>
       The pinned Vanilla server jar in the cache (downloaded once, SHA-1 checked); prints its
       path, so the reference follows a new pin by itself.
@@ -15,7 +17,9 @@ versions unnoticed.
       protocol`) must speak the same protocol, with --pin the pinned one, and every server's
       version name must be the pinned id ("26.4", "Paper 26.4"). A server that does not answer
       is a mismatch too, with --reachable-only (a server that may be frozen) it is left out.
-Each mismatch is printed as a line `version mismatch: ...`; the exit status is then 1.
+Each mismatch is printed as a line `version mismatch: ...`; the exit status is then 1. When the
+versions cannot be found out at all (a pin or jar that cannot be fetched), one line
+`version check failed: ...` is printed instead, also with exit status 1.
 """
 import hashlib
 import json
@@ -26,13 +30,20 @@ import struct
 import subprocess
 import sys
 import tomllib
+import urllib.error
 import urllib.request
 from pathlib import Path
 
 PIN_URL = "https://raw.githubusercontent.com/hthoene/soulshale/{commit}/data/vanilla/version.toml"
+COMMITS_URL = "https://api.github.com/repos/hthoene/soulshale/commits?sha={branch}&per_page=100"
+BRANCHES = ("dev", "main")
 
 
 class Mismatch(Exception):
+    pass
+
+
+class CheckFailed(Exception):
     pass
 
 
@@ -115,6 +126,31 @@ def fetch(url, target):
     return tmp
 
 
+def full_commit(short, commits_url=COMMITS_URL):
+    """The full hash of a short commit among the newest commits of the branches, else None."""
+    for branch in BRANCHES:
+        with urllib.request.urlopen(commits_url.replace("{branch}", branch), timeout=60) as r:
+            found = [c["sha"] for c in json.load(r) if c["sha"].startswith(short)]
+        if found:
+            return found[0]
+    return None
+
+
+def fetch_pin(commit, target, url=PIN_URL, commits_url=COMMITS_URL):
+    """The version.toml of a commit; without commits_url a short commit is not looked up."""
+    try:
+        try:
+            return fetch(url.replace("{commit}", commit), target)
+        except urllib.error.HTTPError as e:
+            # GitHub answers 404 for a short hash whose prefix another object shares.
+            full = e.code == 404 and len(commit) < 40 and commits_url and full_commit(commit, commits_url)
+            if not full:
+                raise
+            return fetch(url.replace("{commit}", full), target)
+    except (OSError, ValueError, KeyError) as e:
+        raise CheckFailed(f"version check failed: the pin of commit {commit} cannot be fetched from {url}: {e}")
+
+
 def cmd_pin(binary, cache):
     if os.environ.get("SOULSHALE_PIN"):
         return os.environ["SOULSHALE_PIN"]
@@ -122,7 +158,8 @@ def cmd_pin(binary, cache):
     target = Path(cache) / f"version-{commit}.toml"
     if not target.exists():
         target.parent.mkdir(parents=True, exist_ok=True)
-        tmp = fetch(os.environ.get("SOULSHALE_PIN_URL", PIN_URL).replace("{commit}", commit), target)
+        url = os.environ.get("SOULSHALE_PIN_URL")
+        tmp = fetch_pin(commit, target, url or PIN_URL, None if url else COMMITS_URL)
         tomllib.loads(tmp.read_text())
         tmp.replace(target)
     return str(target)
@@ -134,7 +171,10 @@ def cmd_jar(pin_file, cache):
     target = Path(cache) / f"server-{pin['id']}-{sha1[:12]}.jar"
     if not target.exists():
         target.parent.mkdir(parents=True, exist_ok=True)
-        tmp = fetch(pin["server_jar_url"], target)
+        try:
+            tmp = fetch(pin["server_jar_url"], target)
+        except OSError as e:
+            raise CheckFailed(f"version check failed: {pin['server_jar_url']} cannot be fetched: {e}")
         actual = hashlib.sha1(tmp.read_bytes()).hexdigest()
         if actual != sha1:
             tmp.unlink()
@@ -186,11 +226,11 @@ def main(argv):
         else:
             print(__doc__, file=sys.stderr)
             return 2
-    except Mismatch as e:
+    except (Mismatch, CheckFailed) as e:
         print(e)
         return 1
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as e:
-        print(f"version mismatch: the versions cannot be checked: {e}")
+        print(f"version check failed: {e}")
         return 1
     return 0
 
