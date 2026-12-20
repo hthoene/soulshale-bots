@@ -648,7 +648,7 @@ impl Bot {
         if self.settle == SETTLE_TICKS {
             for c in std::mem::take(&mut self.cfg.setup) {
                 self.conn
-                    .queue_body(&soulbot_net::out::chat_command(c.trim_start_matches('/')).0)?;
+                    .queue_body(&soulbot_net::out::chat_command(act::command_text(&c)).0)?;
             }
         }
         self.settle -= 1;
@@ -868,7 +868,7 @@ impl Bot {
             Request::Chat(m) => self.conn.queue_body(&out::chat(&m).0)?,
             Request::Command(c) => {
                 self.conn
-                    .queue_body(&out::chat_command(c.trim_start_matches('/')).0)?;
+                    .queue_body(&out::chat_command(act::command_text(&c)).0)?;
             }
             Request::Suggest(text, tx) => {
                 self.suggest_id += 1;
