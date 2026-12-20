@@ -17,6 +17,9 @@ const MIN_ATTEMPTS: u64 = 2;
 const RATE_GAP: f64 = 0.5;
 /// Median time ratio that counts as a deviation.
 const SLOWER: f64 = 2.0;
+/// Highest chance (one-sided Fisher exact test) that a success-rate gap is random. Deaths and
+/// cave luck make single attempts noisy: 2/2 against 2/4 is not a server difference.
+const SIGNIFICANCE: f64 = 0.05;
 
 #[derive(Debug, Default)]
 struct Row {
@@ -185,6 +188,24 @@ fn collect(dirs: &[PathBuf], since: u64) -> BTreeMap<String, Server> {
     servers
 }
 
+/// `ln(n choose k)`.
+fn ln_choose(n: u64, k: u64) -> f64 {
+    #[allow(clippy::cast_precision_loss, reason = "task counts are small")]
+    let ln_factorial = |n: u64| (2..=n).map(|i| (i as f64).ln()).sum::<f64>();
+    ln_factorial(n) - ln_factorial(k) - ln_factorial(n - k)
+}
+
+/// One-sided Fisher exact test: the chance that `a` succeeds at least `a.done` times when both
+/// rows share their successes at random.
+fn chance_better(a: &Row, b: &Row) -> f64 {
+    let k = a.done + b.done;
+    let total = ln_choose(a.attempts + b.attempts, k);
+    (a.done..=k.min(a.attempts))
+        .filter(|&x| k - x <= b.attempts)
+        .map(|x| (ln_choose(a.attempts, x) + ln_choose(b.attempts, k - x) - total).exp())
+        .sum()
+}
+
 /// One task compared between the reference and another server.
 fn compare(task: &str, other: &str, r: &Row, o: &Row) -> Option<Value> {
     if r.attempts < MIN_ATTEMPTS || o.attempts < MIN_ATTEMPTS {
@@ -192,7 +213,7 @@ fn compare(task: &str, other: &str, r: &Row, o: &Row) -> Option<Value> {
     }
     let (rr, or) = (r.rate(), o.rate());
     let what = |row: &Row| format!("{}/{} done", row.done, row.attempts);
-    let (finding, text) = if rr - or >= RATE_GAP {
+    let (finding, text) = if rr - or >= RATE_GAP && chance_better(r, o) <= SIGNIFICANCE {
         (
             "server",
             format!(
@@ -202,7 +223,7 @@ fn compare(task: &str, other: &str, r: &Row, o: &Row) -> Option<Value> {
                 o.reasons.keys().cloned().collect::<Vec<_>>().join("; ")
             ),
         )
-    } else if or - rr >= RATE_GAP {
+    } else if or - rr >= RATE_GAP && chance_better(o, r) <= SIGNIFICANCE {
         (
             "server",
             format!(
@@ -460,4 +481,28 @@ pub fn date(unix: u64) -> String {
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = yoe + era * 400 + i64::from(m <= 2);
     format!("{y:04}-{m:02}-{d:02}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(done: u64, attempts: u64) -> Row {
+        Row {
+            attempts,
+            done,
+            ..Row::default()
+        }
+    }
+
+    #[test]
+    fn small_random_gaps_are_no_server_finding() {
+        // 2/2 against 2/4 (two deaths by skeletons) is chance, 8/8 against 1/8 is not.
+        let f = compare("diamonds", "soulshale", &row(2, 2), &row(2, 4));
+        assert!(f.is_none_or(|f| f["finding"] != "server"));
+        let f = compare("diamonds", "soulshale", &row(8, 8), &row(1, 8));
+        assert_eq!(f.map(|f| f["finding"].clone()), Some(json!("server")));
+        let f = compare("diamonds", "soulshale", &row(1, 8), &row(8, 8));
+        assert_eq!(f.map(|f| f["finding"].clone()), Some(json!("server")));
+    }
 }
