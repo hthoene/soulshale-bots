@@ -394,6 +394,11 @@ summary, state, seed, epoch = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.arg
 findings = [f for f in json.load(open(summary)).get("findings", []) if f.get("finding") == "server"]
 out = os.path.join(state, "findings", f"seed{seed}")
 os.makedirs(out, exist_ok=True)
+# A finding the newest comparison of this world no longer backs (more attempts, a newer rule)
+# goes away, so only current findings stay for the status check.
+for stale in glob.glob(os.path.join(out, "*.json")):
+    if os.path.basename(stale)[:-5] not in {f["task"] for f in findings}:
+        os.remove(stale)
 for f in findings:
     failing = f["server"]
     if f["what"].startswith(f"succeeds on {failing}"):
