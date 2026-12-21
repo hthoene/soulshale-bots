@@ -417,7 +417,8 @@ and starts a fresh world with a new seed on both sides (weekly by timer, so reso
 do not run out and results stay comparable); `update` takes over a new Soulshale build from a
 path kept current by something else; `report` writes the comparison of the last day and of the
 whole world (`reports/day`, `reports/world`) and, for every task that fails on one side only,
-the failed attempts and hang reports of that side (`findings/seed<seed>/<task>.json`). All of it
+the failed attempts and hang reports of that side (`findings/seed<seed>/<task>.json`, removed
+again once the comparison of the world no longer backs it). All of it
 runs in one slice with the lowest CPU and IO weight at idle priority, and `yield` freezes the
 slice while a more important job works (a directory exists or a unit uses CPU). Settings go to
 `/etc/soulbot-arena.conf` (ports, bot count, Vanilla jar and heap, memory limit, yield signals).
