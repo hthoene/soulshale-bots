@@ -15,7 +15,7 @@ jobs:
       - uses: actions/checkout@v4
       # Clean code: no Rust file over 1500 lines (fails fast, before any build).
       - run: scripts/file-lengths.sh
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.99.0
         with:
           components: rustfmt, clippy
       - uses: actions/setup-java@v4
