@@ -35,6 +35,8 @@ REPLY_SECONDS = 120  # longest wait for the mark's reply
 # Asked by `wait_server` steps: the server's game time, which advances once per server tick.
 GAME_TIME = "time query gametime"
 GAME_TIME_LINE = re.compile(r"^The game time is (-?\d+) ")
+HOLD_LIMIT = 6000  # bot ticks after which a `hold` step's use ends by itself
+HOLD_SECONDS = 120  # longest time for the tries of a `hold` step
 
 
 class Fail(Exception):
@@ -96,6 +98,51 @@ class Side:
             if time.monotonic() > deadline:
                 raise Fail(f"{self.label}: the server did not run {ticks} ticks within the wait")
             time.sleep(0.25)
+
+    def hold(self, bot, least, most, args, reset):
+        """Holds the item in the hand for `least` to `most` of the server's own ticks and releases
+        it. The server's game time is read around the use and the release, so that neither a
+        lagging server nor a lagging bot changes how long the item was used. A try that got too
+        long starts again after the `reset` commands."""
+        deadline = time.monotonic() + HOLD_SECONDS
+        while True:
+            self.game_time(bot)  # what was sent before has been handled
+            since = self.call("read_chat", bot=bot, limit=1)["last_seq"]
+            asked = 0
+
+            def ask():
+                nonlocal asked
+                asked += 1
+                self.call("run_command", bot=bot, command=GAME_TIME)
+
+            def times():
+                end = time.monotonic() + REPLY_SECONDS
+                while True:
+                    lines = self.call("read_chat", bot=bot, since=since, limit=200, kinds=["system"])["lines"]
+                    found = [int(m.group(1)) for m in (GAME_TIME_LINE.search(x["text"]) for x in lines) if m]
+                    if len(found) >= asked:
+                        return found
+                    if time.monotonic() > end:
+                        raise Fail(f"{self.label}: no reply to `{GAME_TIME}` within {REPLY_SECONDS} s")
+                    time.sleep(0.01)
+
+            ask()
+            self.call("use_item", bot=bot, ticks=HOLD_LIMIT, wait=False, **args)
+            self.wait(bot, 1)
+            ask()
+            self.wait(bot, least)
+            ask()
+            while (t := times())[-1] - t[1] < least:
+                ask()
+            self.call("stop_moving", bot=bot)
+            ask()
+            t = times()
+            if t[-1] - t[0] <= most:
+                return
+            if time.monotonic() > deadline:
+                raise Fail(f"{self.label}: no use of {least} to {most} server ticks within {HOLD_SECONDS} s")
+            for c in reset:
+                self.cmd(bot, c)
 
 
 def bot_name(i):
@@ -175,6 +222,10 @@ def run_step(side, step):
     if "wait_server" in step:
         side.wait_server(bot_name(step.get("bot", 0)), step["wait_server"])
         return None
+    if "hold" in step:
+        least, most = step["hold"]
+        side.hold(bot_name(step.get("bot", 0)), least, most, step.get("args", {}), step.get("reset", []))
+        return "done"
     if "together" in step:
         with cf.ThreadPoolExecutor(len(step["together"])) as ex:
             return list(ex.map(lambda a: action(side, a), step["together"]))

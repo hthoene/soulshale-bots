@@ -6,8 +6,8 @@ pre = ["gamerule spawn_mobs false", "gamerule advance_weather false", "weather c
 setup = ["fill 1195 -60 -3 1206 -50 30 air", "give @s crossbow", "give @s arrow 5"]
 
 [[step]]
-do = "use_item"
-args = { item = "crossbow", ticks = 12 }
+hold = [12, 24]
+reset = ["clear @s", "give @s crossbow", "give @s arrow 5"]
 [[step]]
 wait = 5
 [[step]]
@@ -15,8 +15,8 @@ probe = "after_short_pull"
 kind = "command"
 command = "data get entity @s SelectedItem.components"
 [[step]]
-do = "use_item"
-args = { item = "crossbow", ticks = 30 }
+hold = [25, 32]
+reset = ["clear @s", "give @s crossbow", "give @s arrow 5"]
 [[step]]
 wait = 5
 [[step]]
@@ -30,7 +30,7 @@ kind = "inventory"
 do = "use_item"
 args = { item = "crossbow" }
 [[step]]
-wait = 40
+wait_server = 40
 [[step]]
 probe = "after_shot"
 kind = "command"
@@ -50,8 +50,8 @@ cmd = "give @s crossbow[enchantments={quick_charge:3}]"
 [[step]]
 wait = 5
 [[step]]
-do = "use_item"
-args = { item = "crossbow", ticks = 11 }
+hold = [10, 14]
+reset = ["clear @s", "give @s crossbow[enchantments={quick_charge:3}]", "give @s arrow 4"]
 [[step]]
 wait = 5
 [[step]]
@@ -65,15 +65,15 @@ cmd = "give @s crossbow[enchantments={multishot:1}]"
 [[step]]
 wait = 5
 [[step]]
-do = "use_item"
-args = { item = "crossbow", ticks = 30 }
+hold = [25, 32]
+reset = ["clear @s", "give @s crossbow[enchantments={multishot:1}]", "give @s arrow 3"]
 [[step]]
 wait = 2
 [[step]]
 do = "use_item"
 args = { item = "crossbow" }
 [[step]]
-wait = 40
+wait_server = 40
 [[step]]
 probe = "multishot_arrows"
 kind = "entities"

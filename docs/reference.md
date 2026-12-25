@@ -440,7 +440,9 @@ joined to Soulshale (profile `vanilla`), one to real Vanilla with the same seed.
 the bots' start positions (`spawn`), commands for the world (`pre`, `setup`, `cleanup`) and the
 `step`s: a command (`cmd`), a control method (`do` with `args`, e.g. `use_on_block`,
 `click_slot`, `attack`), several of them by different bots at the same time (`together`), a
-wait in ticks (`wait`) or a `probe` of what the bots' clients see: `blocks` (a box of block
+wait in the bot's (`wait`) or the server's ticks (`wait_server`), an item held in use for a number of
+the server's ticks (`hold = [least, most]`, tried again after the `reset` commands when a lag made
+it longer) or a `probe` of what the bots' clients see: `blocks` (a box of block
 states), `entities` (around a bot, listed, counted or summed per item), `inventory` (totals,
 slots, the open menu), `status` (health, food, levels, dimension, position), `total` (items
 summed over bots and the ground, where who gets what depends on random motion), `chat` (lines
