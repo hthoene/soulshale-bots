@@ -5,15 +5,16 @@ use std::time::Duration;
 use soulshale_protocol::codec::{Reader, write_varint};
 use soulshale_protocol::frame::{FrameDecoder, FrameEncoder};
 use soulshale_protocol::ids;
-use soulshale_protocol::packets::common::ClientInfo;
+use soulshale_protocol::packets::common::{ClientInfo, ResourcePackAction};
 use soulshale_protocol::packets::configuration::serverbound as csb;
 use soulshale_protocol::packets::handshake::{Intent, Intention};
 use soulshale_protocol::packets::login::{
     CookieResponse, CustomQueryAnswer, Hello, Key, LoginAcknowledged, OptionsApplied, options,
 };
+use soulshale_protocol::packets::play::serverbound as psb;
 use soulshale_protocol::session::Exchange;
 use soulshale_protocol::sets::{ClientboundConfiguration, ClientboundLogin};
-use soulshale_protocol::types::{RawBytes, Uuid};
+use soulshale_protocol::types::{Identifier, RawBytes, Uuid};
 use soulshale_protocol::{Packet, State};
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
@@ -33,6 +34,8 @@ pub struct ConnectOptions {
     pub name: String,
     /// Chunk radius the client asks for (2..=32).
     pub view_distance: i8,
+    /// Decline the server's resource packs instead of taking them.
+    pub decline_resource_packs: bool,
 }
 
 /// What the configuration phase told the client: the entry names of the synchronised
@@ -67,6 +70,7 @@ pub struct Connection {
     decoder: FrameDecoder,
     encoder: FrameEncoder,
     out: Vec<u8>,
+    decline_resource_packs: bool,
     pub bytes_in: u64,
     pub bytes_out: u64,
 }
@@ -81,23 +85,58 @@ pub async fn connect(opts: &ConnectOptions) -> NetResult<(Connection, Session)> 
     .map_err(|_| format!("connect {}:{}: timed out", opts.host, opts.port))?
     .map_err(|e| format!("connect {}:{}: {e}", opts.host, opts.port))?;
     stream.set_nodelay(true).map_err(|e| e.to_string())?;
-    let mut decoder = FrameDecoder::new();
-    decoder.set_limits(State::Play.limits());
-    let mut conn = Connection {
-        stream,
-        decoder,
-        encoder: FrameEncoder::new(),
-        out: Vec::new(),
-        bytes_in: 0,
-        bytes_out: 0,
-    };
+    let mut conn = Connection::new(stream, opts.decline_resource_packs);
     let session = tokio::time::timeout(LOGIN_TIMEOUT, conn.login(opts))
         .await
         .map_err(|_| "login timed out".to_owned())??;
     Ok((conn, session))
 }
 
+/// What a client answers to a pushed resource pack. Bots load no pack, so one they take counts
+/// as loaded at once.
+fn pack_answers(url: &str, decline: bool) -> &'static [ResourcePackAction] {
+    use ResourcePackAction as A;
+    let scheme = url.split_once(':').map_or("", |(s, _)| s);
+    if !["http", "https"]
+        .iter()
+        .any(|s| s.eq_ignore_ascii_case(scheme))
+    {
+        &[A::InvalidUrl]
+    } else if decline {
+        &[A::Declined]
+    } else {
+        &[A::Accepted, A::Downloaded, A::SuccessfullyLoaded]
+    }
+}
+
 impl Connection {
+    fn new(stream: TcpStream, decline_resource_packs: bool) -> Self {
+        let mut decoder = FrameDecoder::new();
+        decoder.set_limits(State::Play.limits());
+        Self {
+            stream,
+            decoder,
+            encoder: FrameEncoder::new(),
+            out: Vec::new(),
+            decline_resource_packs,
+            bytes_in: 0,
+            bytes_out: 0,
+        }
+    }
+
+    /// Answers a resource pack pushed in play.
+    pub fn answer_resource_pack(&mut self, id: Uuid, url: &str) -> NetResult<()> {
+        for &action in pack_answers(url, self.decline_resource_packs) {
+            self.queue(&psb::ResourcePack { id, action })?;
+        }
+        Ok(())
+    }
+
+    /// Answers a cookie request in play: bots keep no cookies.
+    pub fn answer_cookie_request(&mut self, key: Identifier) -> NetResult<()> {
+        self.queue(&psb::CookieResponse { key, payload: None })
+    }
+
     /// Queues a typed packet.
     pub fn queue<P: Packet>(&mut self, packet: &P) -> NetResult<()> {
         self.encoder
@@ -285,6 +324,7 @@ impl Connection {
                     | id::FINISH_CONFIGURATION
                     | id::COOKIE_REQUEST
                     | id::REGISTRY_DATA
+                    | id::RESOURCE_PACK_PUSH
             ) {
                 continue;
             }
@@ -311,6 +351,11 @@ impl Connection {
                         payload: None,
                     })?;
                 }
+                ClientboundConfiguration::ResourcePackPush(p) => {
+                    for &action in pack_answers(&p.url, self.decline_resource_packs) {
+                        self.queue(&csb::ResourcePack { id: p.id, action })?;
+                    }
+                }
                 ClientboundConfiguration::Disconnect(d) => {
                     return Err(format!("configuration refused: {}", d.reason.plain()));
                 }
@@ -332,5 +377,99 @@ impl Connection {
         self.queue_body(&b)?;
         self.flush().await?;
         self.configure().await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use soulshale_protocol::packets::configuration::clientbound as ccb;
+    use soulshale_protocol::packets::play::clientbound as pcb;
+    use tokio::net::TcpListener;
+
+    use super::*;
+    use crate::Event;
+
+    const URL: &str = "https://example.com/pack.zip";
+
+    async fn pair(decline: bool) -> (Connection, Connection) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let stream = TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (server, _) = listener.accept().await.unwrap();
+        (
+            Connection::new(stream, decline),
+            Connection::new(server, false),
+        )
+    }
+
+    fn body<P: Packet>(packet: &P) -> Vec<u8> {
+        let mut framed = Vec::new();
+        FrameEncoder::new().packet(packet, &mut framed).unwrap();
+        // Short and uncompressed: one length byte.
+        framed.split_off(1)
+    }
+
+    #[tokio::test]
+    async fn answers_resource_packs_in_configuration_and_play() {
+        use ResourcePackAction as A;
+        const TAKEN: &[A] = &[A::Accepted, A::Downloaded, A::SuccessfullyLoaded];
+        for (decline, url, expected) in [
+            (false, URL, TAKEN),
+            (true, URL, &[A::Declined]),
+            (false, "file:///pack.zip", &[A::InvalidUrl]),
+        ] {
+            let (mut client, mut server) = pair(decline).await;
+            let packs = [Uuid(1), Uuid(2)];
+            for id in packs {
+                server
+                    .queue(&ccb::ResourcePackPush {
+                        id,
+                        url: url.to_owned(),
+                        hash: String::new(),
+                        required: true,
+                        prompt: None,
+                    })
+                    .unwrap();
+            }
+            server
+                .queue(&ccb::ResourcePackPop { id: Some(Uuid(1)) })
+                .unwrap();
+            server.queue(&ccb::FinishConfiguration).unwrap();
+            server.flush().await.unwrap();
+            client.configure().await.unwrap();
+            for id in packs {
+                for &action in expected {
+                    assert_eq!(
+                        server.wait_frame().await.unwrap(),
+                        body(&csb::ResourcePack { id, action })
+                    );
+                }
+            }
+            assert_eq!(
+                server.wait_frame().await.unwrap(),
+                body(&csb::FinishConfiguration)
+            );
+
+            let push = body(&pcb::ResourcePackPush {
+                id: Uuid(3),
+                url: url.to_owned(),
+                hash: String::new(),
+                required: false,
+                prompt: None,
+            });
+            let Some(Event::ResourcePackPush { id, url }) = crate::event::decode(&push).unwrap()
+            else {
+                panic!("not decoded as a resource pack");
+            };
+            client.answer_resource_pack(id, &url).unwrap();
+            client.flush().await.unwrap();
+            for &action in expected {
+                assert_eq!(
+                    server.wait_frame().await.unwrap(),
+                    body(&psb::ResourcePack { id, action })
+                );
+            }
+        }
     }
 }

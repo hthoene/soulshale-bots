@@ -89,6 +89,7 @@ pub async fn run(shared: &bot::Shared, spec: &CompareSpec) -> Result<Value, Stri
         seed: spec.seed,
         goal: spec.goal.clone(),
         view_distance: spec.view_distance,
+        decline_resource_packs: false,
         reflexes: soulbot_brain::reflex::Switches::ALL,
         humanlike: false,
         record: Record::Memory,

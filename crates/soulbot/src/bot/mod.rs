@@ -58,6 +58,8 @@ pub struct BotConfig {
     pub seed: u64,
     pub goal: Value,
     pub view_distance: i8,
+    /// Decline the server's resource packs (default: take them).
+    pub decline_resource_packs: bool,
     pub reflexes: Switches,
     /// Smooth head turns, glances, arm swings, sprint-jumps, delayed chat (off for exact
     /// comparisons).
@@ -217,6 +219,7 @@ pub async fn run(cfg: BotConfig, shared: Shared, mut rx: mpsc::Receiver<Request>
         port: cfg.port,
         name: cfg.name.clone(),
         view_distance: cfg.view_distance,
+        decline_resource_packs: cfg.decline_resource_packs,
     };
     let delay = cfg.delay;
     let connecting = async {
@@ -414,6 +417,8 @@ impl Bot {
         match &event {
             Event::KeepAlive(v) => self.conn.queue_body(&out::keep_alive(*v).0)?,
             Event::Ping(v) => self.conn.queue_body(&out::pong(*v).0)?,
+            Event::CookieRequest(key) => self.conn.answer_cookie_request(key.clone())?,
+            Event::ResourcePackPush { id, url } => self.conn.answer_resource_pack(*id, url)?,
             Event::Disconnect(reason) => return Err(format!("kicked: {reason}")),
             Event::StartConfiguration => {
                 self.conn.flush().await?;

@@ -91,6 +91,7 @@ soulbot run      --server host:port --name Bot --count 50 --goal explore --seed 
                  [--record run.jsonl] [--tcp 127.0.0.1:7070] [--http 127.0.0.1:7071] \
                  [--exit-when-done] [--memory-every 30] [--quiet] \
                  [--reflexes -fight,-flee | --no-reflexes] [--no-humanlike] \
+                 [--decline-resource-packs] \
                  [--state-dir DIR]   # keep goal progress across restarts (DIR/<name>.json)
 soulbot serve    --server host:port [--tcp 127.0.0.1:7070] [--http 127.0.0.1:7071]
 soulbot mcp      --server host:port [--http 127.0.0.1:7071]
@@ -109,13 +110,18 @@ soulbot goals
 `--count N` names the bots `Bot_1 … Bot_N` with seeds `seed+0 … seed+N-1` and spreads their
 logins (`--stagger-ms`).
 
+Bots accept every resource pack a server sends and report it as loaded, without downloading it, so
+they join servers that require one. With `--decline-resource-packs` (`decline_resource_packs: true`
+of `spawn_bot`) they answer "declined" and stay connected until the server disconnects them. (The
+Vanilla client leaves by itself when its player refuses a required pack.)
+
 ## Control API and MCP
 
 Every operation is a method with JSON parameters, the same over every transport:
 
 | Method / tool | Parameters | Result |
 |---|---|---|
-| `spawn_bot` | `name`, `count?`, `seed?`, `goal?`, `host?`, `port?`, `view_distance?`, `record?`, `reflexes?`, `humanlike?` | names of the new bots |
+| `spawn_bot` | `name`, `count?`, `seed?`, `goal?`, `host?`, `port?`, `view_distance?`, `decline_resource_packs?`, `record?`, `reflexes?`, `humanlike?` | names of the new bots |
 | `set_goal` | `bot` (`*` = all), `goal` | the goal each bot took |
 | `goals` | | goal types and their help |
 | `list_bots`, `status` | `bot?` | phase, goal, activity, running direct action, reflexes that are on, humanlike, sneak/sprint, health, food, position, network counters |

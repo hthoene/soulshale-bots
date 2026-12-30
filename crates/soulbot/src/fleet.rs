@@ -31,6 +31,8 @@ pub struct Defaults {
     pub host: String,
     pub port: u16,
     pub view_distance: i8,
+    /// Decline the servers' resource packs.
+    pub decline_resource_packs: bool,
     pub reflexes: Switches,
     pub humanlike: bool,
     /// Pause between the logins of bots spawned together.
@@ -269,6 +271,10 @@ impl Fleet {
                 seed,
                 goal: goal.clone(),
                 view_distance: view,
+                decline_resource_packs: p
+                    .get("decline_resource_packs")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(self.defaults.decline_resource_packs),
                 reflexes,
                 humanlike: p
                     .get("humanlike")

@@ -6,12 +6,13 @@ use soulshale_protocol::codec::Reader;
 use soulshale_protocol::ids::play::clientbound as id;
 use soulshale_protocol::item::ItemStack;
 use soulshale_protocol::packets::play::clientbound::{
-    AddEntity, DisguisedChat, EntityPositionSync, Login, MoveEntityPos, MoveEntityPosRot,
-    OpenScreen, PlayerChat, PlayerPosition, PositionPath, RemoveEntities, SetActionBarText,
-    SetEntityMotion, SetEquipment, SetSubtitleText, SetTitleText, SpawnInfo, SystemChat,
-    TeleportEntity, VecDelta,
+    AddEntity, CookieRequest, DisguisedChat, EntityPositionSync, Login, MoveEntityPos,
+    MoveEntityPosRot, OpenScreen, PlayerChat, PlayerPosition, PositionPath, RemoveEntities,
+    ResourcePackPush, SetActionBarText, SetEntityMotion, SetEquipment, SetSubtitleText,
+    SetTitleText, SpawnInfo, SystemChat, TeleportEntity, VecDelta,
 };
 use soulshale_protocol::text::Component;
+use soulshale_protocol::types::{Identifier, Uuid};
 use soulshale_protocol::{Decode, Result};
 
 use crate::BlockPos;
@@ -100,6 +101,11 @@ pub enum Event {
     Ping(i32),
     Disconnect(String),
     StartConfiguration,
+    CookieRequest(Identifier),
+    ResourcePackPush {
+        id: Uuid,
+        url: String,
+    },
     Login {
         entity_id: i32,
         spawn: Spawn,
@@ -320,6 +326,14 @@ pub fn decode(frame: &[u8]) -> Result<Option<Event>> {
             Event::Disconnect(reason)
         }
         id::START_CONFIGURATION => Event::StartConfiguration,
+        id::COOKIE_REQUEST => Event::CookieRequest(CookieRequest::decode(&mut r)?.key),
+        id::RESOURCE_PACK_PUSH => {
+            let p = ResourcePackPush::decode(&mut r)?;
+            Event::ResourcePackPush {
+                id: p.id,
+                url: p.url,
+            }
+        }
         id::LOGIN => {
             let l = Login::decode(&mut r)?;
             Event::Login {
