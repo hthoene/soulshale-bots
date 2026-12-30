@@ -28,6 +28,9 @@ struct ServerArgs {
     /// Chunk radius the bots ask for.
     #[arg(long, default_value_t = 4)]
     view_distance: i8,
+    /// Decline the server's resource packs (default: accept them, without a download).
+    #[arg(long)]
+    decline_resource_packs: bool,
     /// Milliseconds between the logins of bots spawned together.
     #[arg(long, default_value_t = 100)]
     stagger_ms: u64,
@@ -297,6 +300,7 @@ fn fleet(server: &ServerArgs) -> Result<Arc<Fleet>, String> {
             host,
             port,
             view_distance: server.view_distance,
+            decline_resource_packs: server.decline_resource_packs,
             reflexes,
             humanlike: !server.no_humanlike,
             stagger: Duration::from_millis(server.stagger_ms),

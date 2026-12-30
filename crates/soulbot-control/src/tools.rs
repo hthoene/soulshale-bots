@@ -75,6 +75,7 @@ pub fn tools() -> Vec<Tool> {
                 "host": {"type": "string"},
                 "port": {"type": "integer"},
                 "view_distance": {"type": "integer"},
+                "decline_resource_packs": {"type": "boolean", "description": "Decline the server's resource packs (default: accept them, without a download)"},
                 "record": {"type": "string", "description": "File for the per-tick record (JSON lines)"},
                 "reflexes": {"description": REFLEXES},
                 "humanlike": {"type": "boolean", "description": "Smooth head turns, glances, arm swings, sprint-jumps, short pauses, delayed chat replies (default on; off for exact comparisons)"}

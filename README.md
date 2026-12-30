@@ -41,6 +41,9 @@ downloads one too. Set `SOULBOT_SERVER_JAR` to use a server jar you already have
 
 The same seed gives the same decisions: add `--seed 7`.
 
+Bots accept a server's resource packs without downloading them, so they also join servers that require one. Add
+`--decline-resource-packs` to test what your server does when a player refuses.
+
 ## Documentation
 
 - [Reference](docs/reference.md): [goals](docs/reference.md#goals), [command line](docs/reference.md#command-line),
